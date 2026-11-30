@@ -13,6 +13,7 @@ import { openSticker } from '../lib/scanner';
 import { can } from '../lib/perms';
 import type { Order } from '../lib/types';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Segmented, SkeletonRows, td, th, useToast } from '../components/ui';
+import { DatePicker } from '../components/Pickers';
 
 type Errors = Partial<Record<'clientCode' | 'amount' | 'places' | 'weight' | 'receivedAt', string>>;
 const EMPTY = { clientCode: '', clientName: '', phone: '', orderNo: '', transport: 'Avia', places: '1', weight: '', amountText: '', receivedAt: '' };
@@ -216,7 +217,7 @@ export default function Orders() {
                 <Input id="o-weight" value={form.weight} onChange={(e) => set({ weight: e.target.value.replace(/[^\d.,]/g, '').slice(0, 8) })} inputMode="decimal" className="num" />
               </Field>
               <Field label="Qabul qilingan" htmlFor="o-date" error={errors.receivedAt} className="col-span-2 sm:col-span-1">
-                <Input id="o-date" type="date" value={form.receivedAt} max={todayTashkent()} onChange={(e) => set({ receivedAt: e.target.value })} className="px-2" />
+                <DatePicker id="o-date" value={form.receivedAt} max={todayTashkent()} onChange={(receivedAt) => set({ receivedAt })} className="w-full" />
               </Field>
             </div>
             <Field label="Toʻlanadigan summa" required htmlFor="o-amount" error={errors.amount}>

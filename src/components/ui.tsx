@@ -467,3 +467,26 @@ export function Avatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md'
     </span>
   );
 }
+
+/** On a phone a wide table becomes this list: a name on the left, the total on the right, cash and card under them. */
+export function PhoneRow({ lead, title, sub, total, row, onClick, bold, extra }: {
+  lead?: ReactNode; title: ReactNode; sub?: ReactNode; total: number; row?: MethodSums | null; onClick?: () => void; bold?: boolean; extra?: ReactNode;
+}) {
+  const r = useFold()(row);
+  return (
+    <div className={cx('flex items-center gap-3 px-4 py-3', bold && 'bg-surface-2/60', onClick && 'cursor-pointer active:bg-surface-2')} onClick={onClick}>
+      {lead}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-3">
+          <div className={cx('min-w-0 truncate text-sm text-ink', bold ? 'font-semibold' : 'font-medium')}>{title}</div>
+          <div className="shrink-0 text-sm font-semibold text-ink num">{money(total)}</div>
+        </div>
+        <div className="flex items-center justify-between gap-3 text-xs text-ink-3">
+          <span className="min-w-0 truncate">{sub}</span>
+          {extra}
+        </div>
+        <div className="text-xs text-ink-3 num">Naqd {money(r?.cash || 0)} · Karta {money(cardTotal(r))}</div>
+      </div>
+    </div>
+  );
+}

@@ -13,6 +13,7 @@ import { useEntryMethods } from '../lib/methods';
 import { useEntrySettings } from '../lib/entry';
 import { Alert, Button, Card, CardBreakdown, CardHeader, EmptyState, Field, Input, MethodBadge, Modal, PageHeader, SkeletonRows, Textarea, cx, useToast } from '../components/ui';
 import { can } from '../lib/perms';
+import { DateTimePicker } from '../components/Pickers';
 
 interface ClientInfo { client: { code: string; full_name: string | null }; stats: { total: number; count: number } }
 const METHOD_ICONS = { cash: Banknote, card: CreditCard, yandex: Navigation, pochta: Mail };
@@ -335,7 +336,7 @@ export default function Kassa() {
               <Field label="Sana va vaqt" error={errors.paidAt}
                 hint={can(user, 'payments.backdate') ? (customTime ? 'Oʻtgan sanani kiritish' : 'Saqlash vaqtida avtomatik qoʻyiladi') : 'Server vaqti boʻyicha avtomatik qoʻyiladi'}>
                 {customTime ? (
-                  <Input type="datetime-local" value={paidAtLocal} max={nowLocalInput()} onChange={(e) => setPaidAtLocal(e.target.value)} invalid={Boolean(errors.paidAt)} />
+                  <DateTimePicker value={paidAtLocal} max={nowLocalInput()} onChange={setPaidAtLocal} invalid={Boolean(errors.paidAt)} />
                 ) : (
                   <div className="flex h-10 items-center justify-between rounded-lg border border-line bg-surface-2 px-3 text-sm text-ink-2">
                     <span className="num">{dateTime(now)}</span>

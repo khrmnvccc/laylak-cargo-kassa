@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { CalendarRange, ChevronDown } from 'lucide-react';
 import { addDays, endOfMonth, rangeLabel, startOfMonth, startOfWeek, todayTashkent } from '../lib/format';
 import { Button, Input, cx } from './ui';
+import { DatePicker } from './Pickers';
 
 export interface Range { from: string; to: string }
 
@@ -37,7 +38,7 @@ export function DateRangePicker({ value, onChange, align = 'right' }: { value: R
   useEffect(() => setDraft(value), [value.from, value.to]);
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && !panelRef.current?.contains(e.target as Node) && setOpen(false);
+    const onDoc = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && !panelRef.current?.contains(e.target as Node) && !(e.target as Element).closest?.('[data-picker-panel]') && setOpen(false);
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     document.addEventListener('mousedown', onDoc);
     document.addEventListener('keydown', onKey);
@@ -74,14 +75,14 @@ export function DateRangePicker({ value, onChange, align = 'right' }: { value: R
             </div>
             <div className="space-y-3 border-line p-2 sm:border-l sm:pl-3">
               <div className="text-xs font-medium text-ink-3">Oraliqni tanlash</div>
-              <label className="block space-y-1 text-xs text-ink-2">
+              <div className="space-y-1 text-xs text-ink-2">
                 Boshlanish
-                <Input type="date" value={draft.from} max={today} onChange={(e) => setDraft({ ...draft, from: e.target.value })} className="h-9" />
-              </label>
-              <label className="block space-y-1 text-xs text-ink-2">
+                <DatePicker value={draft.from} max={today} onChange={(from) => setDraft({ ...draft, from })} className="h-9 w-full" />
+              </div>
+              <div className="space-y-1 text-xs text-ink-2">
                 Tugash
-                <Input type="date" value={draft.to} max={today} onChange={(e) => setDraft({ ...draft, to: e.target.value })} className="h-9" />
-              </label>
+                <DatePicker value={draft.to} min={draft.from} max={today} onChange={(to) => setDraft({ ...draft, to })} className="h-9 w-full" />
+              </div>
               <Button variant="primary" size="sm" className="w-full" disabled={!valid} onClick={() => { onChange(draft); setOpen(false); }}>Qoʻllash</Button>
             </div>
           </div>

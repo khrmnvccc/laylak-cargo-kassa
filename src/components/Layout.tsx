@@ -59,7 +59,8 @@ function Logo({ compact }: { compact?: boolean }) {
   return (
     <div className="flex min-w-0 items-center gap-2.5">
       <BrandMark brand={brand} className={cx('w-auto max-w-[72px] shrink-0', compact ? 'h-6' : 'h-7')} />
-      <div className="min-w-0 leading-tight">
+      {/* On a phone the top bar is too narrow for the name (it showed as "Laylak ..."): the logo alone says it. */}
+      <div className={cx('min-w-0 leading-tight', compact && 'max-[479px]:hidden')}>
         <div className="truncate text-[15px] font-semibold tracking-tight text-ink">{brand.name}</div>
         {brand.tagline && <div className={cx('truncate text-[11px] font-medium uppercase tracking-[0.08em] text-ink-3', compact && 'hidden sm:block')}>{brand.tagline}</div>}
       </div>

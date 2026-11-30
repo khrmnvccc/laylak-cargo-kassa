@@ -23,6 +23,9 @@ import type { EntrySettings } from '../lib/entryConfig';
 import { ALWAYS_OPEN, MAX_PAGE_LABEL, type PageKey, type PageSetting, type PageSettings, type PageWho } from '../lib/pageConfig';
 import { setPageSettings } from '../lib/perms';
 import { useLive } from '../lib/live';
+import { EXPENSE_CATEGORIES } from '../lib/expenses';
+
+const EXPENSE_LABEL: Record<string, string> = Object.fromEntries(EXPENSE_CATEGORIES.map((c) => [c.value, c.label]));
 
 const ACTIONS: Record<string, string> = {
   setup: 'Tizim sozlandi', login: 'Tizimga kirdi', payment_create: 'Toʻlov kiritdi', payment_void: 'Toʻlovni bekor qildi', telegram_failed: 'Telegramga yuborilmadi',
@@ -184,13 +187,15 @@ function AuditLog() {
         {error && !data ? <ErrorState message={error} onRetry={reload} /> : loading ? <SkeletonRows rows={5} cols={3} /> : (
           <ul className="max-h-[420px] divide-y divide-line overflow-y-auto scrollbar-thin">
             {data?.items.map((a) => (
-              <li key={a.id} className="flex items-center gap-3 px-4 py-2.5 text-sm sm:px-5">
-                <span className="w-[150px] shrink-0 text-xs text-ink-3 num">{dateTime(a.at)}</span>
-                <span className="min-w-0 flex-1 truncate">
+              <li key={a.id} className="flex flex-col gap-0.5 px-4 py-2.5 text-sm sm:flex-row sm:items-center sm:gap-3 sm:px-5">
+                <span className="shrink-0 text-xs text-ink-3 num sm:w-[150px]">{dateTime(a.at)}</span>
+                <span className="min-w-0 flex-1 sm:truncate">
                   <span className="font-medium text-ink">{a.user_name || 'Tizim'}</span>{' '}
                   <span className="text-ink-2">{ACTIONS[a.action] || a.action}</span>
                   {a.details?.clientCode && <span className="text-ink-3"> · {a.details.clientCode} · {money(a.details.amount)}</span>}
                   {a.action === 'payment_void' && a.details?.reason && <span className="text-ink-3"> · {a.details.client_code} · {money(a.details.amount)} · “{a.details.reason}”</span>}
+                  {a.action === 'expense_create' && a.details?.amount && <span className="text-ink-3"> · {EXPENSE_LABEL[a.details.category] ?? a.details.category} · {money(a.details.amount)}</span>}
+                  {a.action === 'expense_void' && a.details?.amount && <span className="text-ink-3"> · {EXPENSE_LABEL[a.details.category] ?? a.details.category} · {money(a.details.amount)}{a.details.reason ? ` · “${a.details.reason}”` : ''}</span>}
                   {a.details?.username && <span className="text-ink-3"> · @{a.details.username}</span>}
                 </span>
               </li>

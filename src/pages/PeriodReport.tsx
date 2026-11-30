@@ -9,7 +9,7 @@ import { Legend, RevenueChart } from '../components/Chart';
 import { PrintButton } from '../components/PrintButton';
 import { useAuth } from '../lib/auth';
 import { printPeriodReport } from '../lib/reports';
-import { Button, Card, CardHeader, Delta, EmptyState, ErrorState, MethodCells, MethodHeads, MethodStatCards, PageHeader, Segmented, SkeletonRows, StatCard, cx, td, th } from '../components/ui';
+import { PhoneRow, Button, Card, CardHeader, Delta, EmptyState, ErrorState, MethodCells, MethodHeads, MethodStatCards, PageHeader, Segmented, SkeletonRows, StatCard, cx, td, th } from '../components/ui';
 
 interface PeriodsResponse { group: 'week' | 'month'; from: string; to: string; rows: PeriodRow[]; totals: Totals }
 
@@ -68,8 +68,15 @@ export default function PeriodReport() {
           </Card>
 
           <Card className="mt-4" padded={false}>
-            {loading ? <SkeletonRows rows={6} cols={6} /> : !data?.rows.length ? <EmptyState title="Bu davrda operatsiya yoʻq" /> : (
-              <div className="overflow-x-auto scrollbar-thin">
+            {loading ? <SkeletonRows rows={6} cols={6} /> : !data?.rows.length ? <EmptyState title="Bu davrda operatsiya yoʻq" /> : (<>
+              <div className="divide-y divide-line sm:hidden">
+                {data.rows.map((r, i) => (
+                  <PhoneRow key={r.period} title={label(r.period)} sub={`${groupDigits(r.count)} ta operatsiya · ${groupDigits(r.clients)} mijoz`} total={r.total} row={r}
+                    extra={data.rows[i + 1] ? <Delta current={r.total} previous={data.rows[i + 1].total} /> : undefined} />
+                ))}
+                <PhoneRow bold title="Jami" sub={`${groupDigits(data.totals.count)} ta operatsiya`} total={data.totals.total} row={data.totals} />
+              </div>
+              <div className="hidden overflow-x-auto scrollbar-thin sm:block">
                 <table className="w-full">
                   <thead className="border-b border-line bg-surface-2/60">
                     <tr>
@@ -108,7 +115,7 @@ export default function PeriodReport() {
                   </tfoot>
                 </table>
               </div>
-            )}
+            </>)}
           </Card>
         </>
       )}

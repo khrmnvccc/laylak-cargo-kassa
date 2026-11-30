@@ -7,7 +7,8 @@ import { PaymentsTable } from '../components/PaymentsTable';
 import { PrintButton } from '../components/PrintButton';
 import { useAuth } from '../lib/auth';
 import { printDailyReport } from '../lib/reports';
-import { Avatar, Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, MethodCells, MethodHeads, MethodStatCards, PageHeader, SkeletonRows, StatCard, cx, td, th } from '../components/ui';
+import { PhoneRow, Avatar, Button, Card, CardHeader, EmptyState, ErrorState, IconButton, Input, MethodCells, MethodHeads, MethodStatCards, PageHeader, SkeletonRows, StatCard, cx, td, th } from '../components/ui';
+import { DatePicker } from '../components/Pickers';
 
 export default function DailyReport({ params }: { params: URLSearchParams }) {
   const { user } = useAuth();
@@ -28,7 +29,7 @@ export default function DailyReport({ params }: { params: URLSearchParams }) {
         filters={<>
           <div className="flex items-center gap-1 rounded-lg border border-line bg-surface p-0.5 shadow-soft">
             <IconButton label="Oldingi kun" className="size-8" onClick={() => setDate(addDays(date, -1))}><ChevronLeft className="size-4" /></IconButton>
-            <Input type="date" value={date} max={today} onChange={(e) => e.target.value && setDate(e.target.value)} className="h-8 w-[150px] border-0 shadow-none" aria-label="Sana" />
+            <DatePicker value={date} max={today} onChange={setDate} className="h-8 border-0 shadow-none" />
             <IconButton label="Keyingi kun" className="size-8 disabled:opacity-40" disabled={date >= today} onClick={() => setDate(addDays(date, 1))}><ChevronRight className="size-4" /></IconButton>
           </div>
           {date !== today && <Button onClick={() => setDate(today)}>Bugun</Button>}
@@ -50,8 +51,14 @@ export default function DailyReport({ params }: { params: URLSearchParams }) {
             <div className="px-4 pt-4 sm:px-5"><CardHeader title="Ishchilar kesimida" subtitle="Har bir xodim kiritgan tushum" /></div>
             {summary.loading ? <SkeletonRows rows={3} cols={5} /> : !summary.data?.byWorker.length ? (
               <EmptyState title="Bu kunda operatsiya yoʻq" />
-            ) : (
-              <div className="overflow-x-auto scrollbar-thin">
+            ) : (<>
+              <div className="divide-y divide-line border-t border-line sm:hidden">
+                {summary.data.byWorker.map((w) => (
+                  <PhoneRow key={w.id} lead={<Avatar name={w.name} size="sm" />} title={w.name} sub={`${w.count} ta operatsiya`} total={w.total} row={w} />
+                ))}
+                <PhoneRow bold title="Jami" sub={`${t?.count ?? 0} ta operatsiya`} total={t?.total ?? 0} row={t} />
+              </div>
+              <div className="hidden overflow-x-auto scrollbar-thin sm:block">
                 <table className="w-full">
                   <thead className="border-y border-line bg-surface-2/60">
                     <tr>
@@ -81,7 +88,7 @@ export default function DailyReport({ params }: { params: URLSearchParams }) {
                   </tfoot>
                 </table>
               </div>
-            )}
+            </>)}
           </Card>
 
           <Card className="mt-4" padded={false}>

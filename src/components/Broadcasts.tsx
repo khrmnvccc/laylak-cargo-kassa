@@ -6,6 +6,8 @@ import { renderTemplate } from '../lib/tgTemplates';
 import { BROADCAST_MAX_BUTTONS, BROADCAST_MAX_TEXT, type Broadcast, type BroadcastButton } from '../lib/broadcast';
 import { Alert, Badge, Button, Card, EmptyState, ErrorState, Input, cx, useToast } from './ui';
 import { Bubble, type LinkedPerson } from './TelegramTemplates';
+import { DateTimePicker } from './Pickers';
+import { todayTashkent } from '../lib/format';
 
 const STATUS: Record<Broadcast['status'], { label: string; tone: 'neutral' | 'warn' | 'success' | 'danger' | 'card' }> = {
   draft: { label: 'Qoralama', tone: 'neutral' },
@@ -203,7 +205,7 @@ function Editor({ start, people, onClose }: { start: Draft; people: LinkedPerson
                 </div>
                 {d.later && (
                   <div className="mt-3">
-                    <Input type="datetime-local" value={d.sendAt} onChange={(e) => set({ sendAt: e.target.value })} className="max-w-xs" />
+                    <DateTimePicker value={d.sendAt} min={todayTashkent()} onChange={(sendAt) => set({ sendAt })} />
                     {d.sendAt && !laterValid && <p className="mt-1.5 text-xs text-danger">Kelajakdagi vaqtni tanlang.</p>}
                     <p className="mt-1.5 text-xs text-ink-3">Belgilangan vaqtdan keyin saytni kimdir ochganda yoki kechqurun avtomatik ketadi.</p>
                   </div>

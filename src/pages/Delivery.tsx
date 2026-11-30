@@ -7,6 +7,7 @@ import { useApi } from '../lib/live';
 import { formatDate, groupDigits, money, monthLabel, startOfMonth, todayTashkent, weekday } from '../lib/format';
 import { MAX_STOPS, googlePlaceUrl, googleRouteUrl, roadKmLabel, yandexPlaceUrl, yandexRouteUrl, type Point } from '../lib/delivery';
 import { Alert, Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, IconButton, Input, Modal, PageHeader, cx, useToast } from '../components/ui';
+import { DatePicker } from '../components/Pickers';
 
 interface Stop { id: number; position: number; lat: number; lng: number; label: string; fee: number; done: boolean; collected: boolean }
 interface Trip { id: number; day: string; km: number; source: 'site' | 'bot'; start: Point | null; created_by_name: string | null; created_at: string; stops: Stop[] }
@@ -265,7 +266,7 @@ function NewTripModal({ open, onClose, onDone }: { open: boolean; onClose: () =>
         <Button variant="primary" loading={busy} disabled={!filled.length} onClick={submit}>Reys tuzish{filled.length ? ` (${filled.length})` : ''}</Button>
       </>}>
       <div className="space-y-3">
-        <Field label="Sana" className="max-w-[200px]"><Input type="date" value={day} max={todayTashkent()} onChange={(e) => setDay(e.target.value)} /></Field>
+        <Field label="Sana" className="max-w-[200px]"><DatePicker value={day} max={todayTashkent()} onChange={setDay} /></Field>
         {rows.map((row, i) => (
           <div key={i} className="rounded-lg border border-line p-2.5">
             <div className="flex items-center gap-2">

@@ -8,7 +8,7 @@ import { useBranches, type Branch } from '../lib/branch';
 import { ADMIN_DEFAULT, NEEDS_KASSA, PERM_GROUPS, PRESETS, can, roleLabel, type Perm } from '../lib/perms';
 import type { Role, Staff } from '../lib/types';
 import { DateRangePicker, presetRange, type Range } from '../components/DateRange';
-import { Alert, Avatar, Badge, Button, Card, EmptyState, ErrorState, Field, Input, MethodCells, MethodHeads, Modal, PageHeader, Segmented, SkeletonRows, cx, td, th, useToast } from '../components/ui';
+import { PhoneRow, Alert, Avatar, Badge, Button, Card, EmptyState, ErrorState, Field, Input, MethodCells, MethodHeads, Modal, PageHeader, Segmented, SkeletonRows, cx, td, th, useToast } from '../components/ui';
 
 export default function Workers() {
   const { user } = useAuth();
@@ -44,8 +44,16 @@ export default function Workers() {
       <Card padded={false}>
         {error && !data ? <ErrorState message={error} onRetry={reload} /> : loading ? <SkeletonRows rows={4} cols={6} /> : !data?.items.length ? (
           <EmptyState title="Xodimlar yoʻq" action={isManager ? <Button variant="primary" onClick={() => setEditing('new')}>Xodim qoʻshish</Button> : undefined} />
-        ) : (
-          <div className="overflow-x-auto scrollbar-thin">
+        ) : (<>
+          <div className="divide-y divide-line sm:hidden">
+            {data.items.map((w) => (
+              <PhoneRow key={w.id} lead={<Avatar name={w.full_name} />} onClick={canEdit(w) ? () => setEditing(w) : undefined}
+                title={<span className={cx(!w.is_active && 'opacity-55')}>{w.full_name} <span className="text-xs font-normal text-ink-3">· {roleLabel(w)}{!w.is_active ? ' · oʻchirilgan' : ''}</span></span>}
+                sub={`${groupDigits(w.count)} ta operatsiya · ${w.last_login_at ? relativeDay(w.last_login_at) : 'hech kirmagan'}`}
+                total={w.total} row={w} />
+            ))}
+          </div>
+          <div className="hidden overflow-x-auto scrollbar-thin sm:block">
             <table className="w-full">
               <thead className="border-b border-line bg-surface-2/60">
                 <tr>
@@ -98,7 +106,7 @@ export default function Workers() {
               </tbody>
             </table>
           </div>
-        )}
+        </>)}
       </Card>
 
       {editing && <StaffModal staff={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
