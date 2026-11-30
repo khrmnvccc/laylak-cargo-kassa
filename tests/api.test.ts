@@ -899,6 +899,14 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.deepEqual(sent.map((x) => [x.method, Number(x.body.chat_id)]), [['sendMessage', 777]], 'only the owner until a group is picked');
     assert.match(sent[0].body.text, /◦ Video registrator — 30 000/);
     assert.doesNotMatch(sent[0].body.text, /izohsiz/);
+    // Goods: only how many times and how much, no notes.
+    assert.equal((await owner.call('POST', '/expenses', { amount: 50000, source: 'cash', category: 'tovar_olib_kelish', note: '3ta avto 03.11' })).status, 201);
+    assert.equal((await owner.call('POST', '/expenses', { amount: 70000, source: 'cash', category: 'tovar_olib_kelish', note: 'avia 11.11' })).status, 201);
+    sent.length = 0;
+    await owner.call('POST', '/telegram/send-monthly', { month });
+    await backgroundSettled();
+    assert.match(sent[0].body.text, /• Tovar olib kelish \(2 marta\) — 120 000 soʻm/);
+    assert.doesNotMatch(sent[0].body.text, /3ta avto/);
     assert.match(sent[0].body.text, /yakuni/);
     assert.match(sent[0].body.text, /Umumiy tushum: <b>/);
     assert.match(sent[0].body.text, /Jami rasxod/);

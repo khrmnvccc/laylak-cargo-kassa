@@ -29,9 +29,6 @@ export default function Dashboard() {
         title="Dashboard"
         subtitle={<>Umumiy moliyaviy holat · <span className="text-ink-2">{rangeLabel(range.from, range.to)}</span></>}
         actions={<>
-          {canSee(user, 'monitoring') && (
-            <a href={href('monitoring')}><Button icon={<PieChart className="size-4" />}>Monitoring</Button></a>
-          )}
           <DateRangePicker value={range} onChange={setRange} />
         </>}
       />

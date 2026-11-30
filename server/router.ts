@@ -2292,6 +2292,7 @@ const lastDayOf = (month: string) => { const d = new Date(`${month}-01T00:00:00Z
 const monthLabel = (month: string) => { const name = MONTHS[Number(month.slice(5, 7)) - 1]; return `${name[0].toUpperCase()}${name.slice(1)} ${month.slice(0, 4)}`; };
 
 const money = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const NO_NOTES = new Set(['tovar', 'tovar_olib_kelish']);
 const letters = (s: string) => s.toLowerCase().replace(/[^a-zа-яё]/gi, '');
 
 /**
@@ -2343,9 +2344,10 @@ async function monthlyReportText(month: string): Promise<string | null> {
       .sort((a, b) => b.total - a.total);
     return categories.map(({ c, items, total }) => {
       const label = EXPENSE_LABELS[c] ?? c;
-      const lines = [`• ${label} — ${som(total)}`];
+      const lines = [`• ${label}${items.length > 1 ? ` (${items.length} marta)` : ''} — ${som(total)}`];
       const notes = new Map<string, { text: string; total: number; n: number }>();
-      for (const e of items) {
+      // Goods bought and brought in: their notes are only trip dates, so the count and the sum say it all.
+      for (const e of NO_NOTES.has(c) ? [] : items) {
         const text = expenseNote(e.note, Number(e.total), label);
         if (!text) continue;
         const key = text.toLowerCase();
