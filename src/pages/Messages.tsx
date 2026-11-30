@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Clock, Send, UserMinus } from 'lucide-react';
+import { CalendarRange, Clock, Send, UserMinus } from 'lucide-react';
 import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } from '../lib/reportTime';
 import { api } from '../lib/api';
+import { todayTashkent } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import { useApi } from '../lib/live';
 import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, Input, PageHeader, useToast } from '../components/ui';
@@ -47,6 +48,7 @@ export default function Messages({ params }: { params?: URLSearchParams }) {
         {shown === 'connect' && <TelegramCard tg={tg} ready={ready} loadError={error} setOverride={setOverride} />}
         {shown === 'connect' && tg?.connected && <PeopleCard items={people.data?.items} notLinked={people.data?.notLinked ?? 0} />}
         {shown === 'notify' && tg?.connected && user.role === 'owner' && <ReportCard reportTime={tg.reportTime ?? DEFAULT_REPORT_TIME} setOverride={setOverride} />}
+        {shown === 'notify' && tg?.connected && user.role === 'owner' && <MonthlyCard />}
         {shown === 'notify' && tg?.connected && (
           <TelegramTemplates personalName={tg.chatName} people={people.data?.items ?? []}
             group={{ linked: Boolean(tg.groupName), name: tg.groupName, payments: tg.groupPayments !== false, cancels: tg.groupCancels !== false }} />
@@ -90,6 +92,42 @@ function ReportCard({ reportTime, setOverride }: { reportTime: string; setOverri
         <Button variant="primary" icon={<Send className="size-4" />} loading={busy === 'send'} onClick={sendNow}>Hozir yuborish</Button>
       </div>
       <p className="mt-3 text-xs text-ink-3">Sayt ochiq boʻlsa, hisobot aynan shu daqiqada ketadi. Hech kim kirmagan kunlari 1 soatgacha kechikishi mumkin.</p>
+      {error && <div className="mt-3"><Alert>{error}</Alert></div>}
+    </Card>
+  );
+}
+
+/** The monthly report: comes by itself on the last day of every month at 18:00; the owner can also send any month now. */
+function MonthlyCard() {
+  const toast = useToast();
+  const thisMonth = todayTashkent().slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const valid = /^\d{4}-\d{2}$/.test(month) && month <= thisMonth;
+  const sendNow = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await api('/telegram/send-monthly', { method: 'POST', body: { month } });
+      toast({ tone: 'success', title: 'Oylik hisobot Telegramga yuborildi' });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader title="Oylik hisobot" subtitle="Oy boʻyicha hamma tushum va rasxodlar. Har oyning oxirgi kuni 18:00 da sizga oʻzi keladi"
+        action={<Badge tone="success"><CalendarRange className="size-3.5" />Oy oxiri · 18:00</Badge>} />
+      <div className="flex flex-wrap items-end gap-3 text-sm">
+        <Field label="Qaysi oy" htmlFor="monthly-month" hint="Shu oy tanlansa, bugungacha boʻlgani yuboriladi">
+          <Input id="monthly-month" type="month" max={thisMonth} value={month}
+            onChange={(e) => setMonth(e.target.value)} invalid={!valid} className="w-44" />
+        </Field>
+        <Button variant="primary" icon={<Send className="size-4" />} loading={busy} disabled={!valid} onClick={sendNow}>Hozir yuborish</Button>
+      </div>
       {error && <div className="mt-3"><Alert>{error}</Alert></div>}
     </Card>
   );
