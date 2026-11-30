@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bell, BellOff, BellRing } from 'lucide-react';
 import { api } from '../lib/api';
-import { disablePush, enablePush, pushState, type PushState } from '../lib/push';
+import { disablePush, enablePush, pushState, syncPush, type PushState } from '../lib/push';
 import { Badge, Button, Card, CardHeader, IconButton, Modal, cx, useToast } from './ui';
 
 // Site notifications on this device: the bell at the top, the first-visit question and the card in Sozlamalar
@@ -16,6 +16,14 @@ function publish(s: PushState) {
   listeners.forEach((fn) => fn(s));
 }
 
+// Once a visit, while notifications are on, tell the server about this device again (see syncPush).
+let synced = false;
+function syncOnce(s: PushState) {
+  if (s !== 'on' || synced) return;
+  synced = true;
+  void syncPush().catch(() => undefined);
+}
+
 function usePushState(): [PushState | null, (s: PushState) => void] {
   const [state, setState] = useState<PushState | null>(current);
   useEffect(() => {
@@ -25,7 +33,7 @@ function usePushState(): [PushState | null, (s: PushState) => void] {
         pushState().catch((): PushState => 'unsupported'),
         new Promise<PushState>((done) => setTimeout(() => done('off'), 5000)),
       ]);
-      void loading.then(publish);
+      void loading.then((s) => { publish(s); syncOnce(s); });
     }
     return () => { listeners.delete(setState); };
   }, []);
@@ -48,7 +56,11 @@ function PushControls({ state, setState, compact }: { state: PushState | null; s
     return (
       <div className="flex flex-wrap gap-2">
         <Button size="sm" icon={<BellRing className="size-4" />} loading={busy}
-          onClick={() => run(async () => { await api('/push/test', { method: 'POST' }); toast({ tone: 'success', title: 'Sinov yuborildi' }); })}>Sinab koʻrish</Button>
+          onClick={() => run(async () => {
+            // Nothing reached? Tell the server about this device again and try once more.
+            await api('/push/test', { method: 'POST' }).catch(async () => { await syncPush(); await api('/push/test', { method: 'POST' }); });
+            toast({ tone: 'success', title: 'Sinov yuborildi. 10 soniyada kelmasa, telefon sozlamalarida Chrome bildirishnomalarini tekshiring.' });
+          })}>Sinab koʻrish</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(async () => setState(await disablePush()))}>Oʻchirish</Button>
       </div>
     );
