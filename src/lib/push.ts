@@ -41,6 +41,32 @@ export async function enablePush(): Promise<PushState> {
   return 'on';
 }
 
+const sameKey = (a: ArrayBuffer | null | undefined, b: Uint8Array) => {
+  if (!a) return true; // the browser does not say; trust it
+  const x = new Uint8Array(a);
+  return x.length === b.length && x.every((v, i) => v === b[i]);
+};
+
+/**
+ * Makes sure the server knows this device. The phone can keep a subscription the server has dropped
+ * (or one made with an old key), and then the bell looks on while nothing arrives. Sent on every visit; cheap.
+ */
+export async function syncPush(): Promise<boolean> {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) return false;
+  const { key } = await api<{ key: string }>('/push/key');
+  const bytes = keyBytes(key);
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !sameKey(sub.options?.applicationServerKey, bytes)) {
+    await sub.unsubscribe().catch(() => undefined);
+    sub = null;
+  }
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
+  await api('/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+  return true;
+}
+
 export async function disablePush(): Promise<PushState> {
   const reg = await navigator.serviceWorker.getRegistration();
   const sub = await reg?.pushManager.getSubscription();

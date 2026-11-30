@@ -62,7 +62,10 @@ export async function pushTo(target: PushTarget, message: PushMessage): Promise<
       WHERE u.is_active AND (($1::boolean AND u.role = 'owner') OR u.id = ANY($2::uuid[]))`,
     [!!target.owner, users],
   );
-  if (!subs.length) return 0;
+  if (!subs.length) {
+    console.log('Push: no device', JSON.stringify({ title: message.title, owner: !!target.owner, users: users.length }));
+    return 0;
+  }
   const keys = await vapid();
   const payload = JSON.stringify(message);
   let delivered = 0;
@@ -74,9 +77,11 @@ export async function pushTo(target: PushTarget, message: PushMessage): Promise<
       });
       delivered++;
     } catch (error: any) {
-      if (error?.statusCode === 404 || error?.statusCode === 410) await query(`DELETE FROM push_subscriptions WHERE id = $1`, [s.id]).catch(() => undefined);
-      else console.error('Push failed', error?.statusCode ?? error);
+      // Gone, or made with another key (403): the device must subscribe again, which it does on its next visit.
+      if (error?.statusCode === 404 || error?.statusCode === 410 || error?.statusCode === 403) await query(`DELETE FROM push_subscriptions WHERE id = $1`, [s.id]).catch(() => undefined);
+      else console.error('Push failed', error?.statusCode ?? error, error?.body ?? '');
     }
   }));
+  console.log('Push', JSON.stringify({ title: message.title, devices: subs.length, delivered }));
   return delivered;
 }
