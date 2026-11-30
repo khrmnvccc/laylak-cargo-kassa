@@ -51,8 +51,8 @@ self.addEventListener('push', (event) => {
   try { m = event.data ? event.data.json() : {}; } catch { m = { title: 'Laylak Cargo', body: event.data ? event.data.text() : '' }; }
   const options = {
     body: m.body || '',
-    tag: m.tag,
-    renotify: true,
+    // Chrome refuses renotify without a tag (the notification is then dropped), so only a tagged one renotifies.
+    ...(m.tag ? { tag: m.tag, renotify: true } : {}),
     requireInteraction: Boolean(m.collect),
     icon: '/icons/stork-192.png',
     badge: '/icons/stork-192.png',
@@ -60,7 +60,10 @@ self.addEventListener('push', (event) => {
     data: { url: m.url || '/', collect: m.collect || null },
     actions: m.collect ? [{ action: 'took', title: 'Oldim' }, { action: 'not', title: 'Olmadim' }] : [],
   };
-  event.waitUntil(self.registration.showNotification(m.title || 'Laylak Cargo', options));
+  const title = m.title || 'Laylak Cargo';
+  // If the phone still rejects something in the options, show the plain text rather than nothing.
+  event.waitUntil(self.registration.showNotification(title, options)
+    .catch(() => self.registration.showNotification(title, { body: options.body, icon: options.icon, data: options.data })));
 });
 
 async function openSite(url) {
