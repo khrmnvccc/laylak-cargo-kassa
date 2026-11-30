@@ -7,6 +7,7 @@ import { bookSource, parseKassaBook } from '../lib/bookImport';
 import { EXPENSE_LABELS } from '../lib/excelSheets';
 import type { BalanceMonth } from '../lib/types';
 import { Alert, Button, Field, IconButton, Input, Modal, Segmented, Select, Textarea, cx, td, th, useToast } from './ui';
+import { MonthPicker } from './Pickers';
 
 interface KassaRow { date: string; kind: 'expense' | 'opening'; source: string; category: string; amount: number; note: string }
 interface KassaResult {
@@ -199,7 +200,7 @@ export function ImportKassa({ allowed, onClose, categoryLabel }: { allowed: Arra
               </Field>
             ) : <Field label="Kassa"><div className="flex h-9 items-center text-sm text-ink">{accountLabel(source)}</div></Field>}
             <Field label="Qaysi oy" htmlFor="kb-month" hint={book.fileMonth && month !== book.fileMonth ? `Kitobda ${monthLabel(`${book.fileMonth}-01`)} deb yozilgan` : undefined}>
-              <Input id="kb-month" type="month" value={month} onChange={(e) => { if (!e.target.value) return; setMonth(e.target.value); loadBook(book, source, e.target.value); }} />
+              <MonthPicker id="kb-month" value={month} onChange={(m) => { setMonth(m); loadBook(book, source, m); }} className="w-full" />
             </Field>
           </div>
         )}

@@ -10,6 +10,7 @@ import type { AttendanceRow } from '../lib/types';
 import { useAttendanceActions, useMinuteTick } from '../components/AttendanceButton';
 import { DateRangePicker, presetRange, type Range } from '../components/DateRange';
 import { Alert, Avatar, Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, Modal, PageHeader, SkeletonRows, cx, td, th, useToast } from '../components/ui';
+import { DateTimePicker } from '../components/Pickers';
 
 export default function Attendance() {
   const { user } = useAuth();
@@ -402,8 +403,13 @@ function EditModal({ row, onClose }: { row: AttendanceRow; onClose: () => void }
         <Button variant="primary" type="submit" form="att-form" loading={busy}>Saqlash</Button>
       </>}>
       <form id="att-form" onSubmit={submit} className="space-y-4" noValidate>
-        <Field label="Keldi" htmlFor="att-in"><Input id="att-in" type="datetime-local" value={inAt} onChange={(e) => setInAt(e.target.value)} /></Field>
-        <Field label="Ketdi" hint="Hali ishda boʻlsa, boʻsh qoldiring" htmlFor="att-out"><Input id="att-out" type="datetime-local" value={outAt} onChange={(e) => setOutAt(e.target.value)} /></Field>
+        <Field label="Keldi" htmlFor="att-in"><DateTimePicker id="att-in" value={inAt} onChange={setInAt} /></Field>
+        <Field label="Ketdi" hint="Hali ishda boʻlsa, boʻsh qoldiring" htmlFor="att-out">
+          <div className="flex flex-wrap items-center gap-2">
+            <DateTimePicker id="att-out" value={outAt} onChange={setOutAt} />
+            {outAt && <Button size="sm" variant="ghost" onClick={() => setOutAt('')}>Tozalash</Button>}
+          </div>
+        </Field>
         {row.edited_by_name && <p className="text-xs text-ink-3">Oldin {row.edited_by_name} tuzatgan</p>}
         {error && <Alert>{error}</Alert>}
       </form>

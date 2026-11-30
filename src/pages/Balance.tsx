@@ -12,6 +12,7 @@ import { downloadKassaBook } from '../lib/excel';
 import { can, kassaSources } from '../lib/perms';
 import { EXPENSE_CATEGORIES } from '../lib/expenses';
 import type { BalanceMonth, BalanceReport, Expense, ExpenseCategory, SourceBalance } from '../lib/types';
+import { DatePicker, TimePicker } from '../components/Pickers';
 import {
   Alert, Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, IconButton, Input, MethodBadge, Modal, PageHeader, Segmented, Select,
   SkeletonRows, Textarea, cx, td, th, useToast,
@@ -110,7 +111,7 @@ export default function Balance() {
               </div>
               <div className="flex items-center gap-1">
                 <IconButton label="Oldingi kun" onClick={() => setDate(addDays(date, -1))}><ChevronLeft className="size-4" /></IconButton>
-                <Input type="date" value={date} max={today} onChange={(e) => e.target.value && setDate(e.target.value > today ? today : e.target.value)} className="h-9 w-auto" aria-label="Sana" />
+                <DatePicker value={date} max={today} onChange={setDate} className="h-9" />
                 <IconButton label="Keyingi kun" disabled={isToday} onClick={() => setDate(addDays(date, 1))} className="disabled:opacity-40"><ChevronRight className="size-4" /></IconButton>
                 {!isToday && <Button size="sm" variant="ghost" onClick={() => setDate(today)}>Bugun</Button>}
               </div>
@@ -247,7 +248,7 @@ export default function Balance() {
                         <th className={th}>Kun</th>
                         <th className={cx(th, 'text-right')}>Tushum</th>
                         <th className={cx(th, 'hidden text-right sm:table-cell')}>Rasxod</th>
-                        <th className={cx(th, 'hidden text-right sm:table-cell')}>Sof</th>
+                        <th className={cx(th, 'hidden text-right sm:table-cell xl:hidden 2xl:table-cell')}>Sof</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
@@ -264,7 +265,7 @@ export default function Balance() {
                             {d.expense > 0 && <span className="block text-xs text-down sm:hidden">−{money(d.expense)}</span>}
                           </td>
                           <td className={cx(td, 'hidden text-right num sm:table-cell', d.expense ? 'text-down' : 'text-ink-3')}>{d.expense ? `−${money(d.expense)}` : money(0)}</td>
-                          <td className={cx(td, 'hidden text-right font-medium num sm:table-cell', d.income - d.expense < 0 && 'text-danger')}>{signed(d.income - d.expense)}</td>
+                          <td className={cx(td, 'hidden text-right font-medium num sm:table-cell xl:hidden 2xl:table-cell', d.income - d.expense < 0 && 'text-danger')}>{signed(d.income - d.expense)}</td>
                         </tr>
                         {openDay === d.day && (
                           <tr className="bg-surface-2/60">
@@ -395,8 +396,8 @@ function ExpenseForm({ allowed, draft, onClose, onFailed }: { allowed: Array<'ca
         </Field>
         <Field label="Sana va vaqt" htmlFor="ex-day" error={errors.at}>
           <div className="flex flex-wrap items-center gap-2">
-            <Input id="ex-day" type="date" value={day} max={today} onChange={(e) => setDay(e.target.value)} className="w-auto" invalid={Boolean(errors.at)} />
-            <Input id="ex-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} className="w-auto" aria-label="Vaqt" />
+            <DatePicker id="ex-day" value={day} max={today} onChange={setDay} invalid={Boolean(errors.at)} />
+            <TimePicker id="ex-time" value={time} onChange={setTime} />
             <Button size="sm" variant={day === today ? 'primary' : 'ghost'} onClick={() => setDay(today)}>Bugun</Button>
             <Button size="sm" variant={day === addDays(today, -1) ? 'primary' : 'ghost'} onClick={() => setDay(addDays(today, -1))}>Kecha</Button>
           </div>
@@ -451,10 +452,10 @@ function MonthExport({ allowed, onClose }: { allowed: Array<'cash' | 'card'>; on
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Qaysi kundan" htmlFor="xl-from">
-            <Input id="xl-from" type="date" value={from} max={today} onChange={(e) => setFrom(e.target.value)} />
+            <DatePicker id="xl-from" value={from} max={today} onChange={setFrom} className="w-full" />
           </Field>
           <Field label="Qaysi kungacha" htmlFor="xl-to" error={from && to && from > to ? 'Boshlanish sanasidan oldin boʻlmasin' : undefined}>
-            <Input id="xl-to" type="date" value={to} max={today} onChange={(e) => setTo(e.target.value)} />
+            <DatePicker id="xl-to" value={to} min={from} max={today} onChange={setTo} className="w-full" />
           </Field>
         </div>
         <p className="text-xs text-ink-3">{valid ? rangeLabel(from, to) : 'Sanalarni tanlang'}. Birinchi kunning “bor boʻlgan summa”si — oʻsha kun boshidagi qoldiq.</p>

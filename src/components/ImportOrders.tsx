@@ -11,6 +11,7 @@ import { printStickers } from '../lib/print';
 import { StickerFormatPicker, useStickerFormat } from './StickerFormatPicker';
 import type { Order } from '../lib/types';
 import { Alert, Button, Field, Input, Modal, Textarea, cx, td, th, useToast } from './ui';
+import { DatePicker } from './Pickers';
 
 interface Check { adding: number; total: number; skipped: number; prepaid: number; marking: number; invalid: Array<{ row: number; code: string; error: string }> }
 interface Known { invalid: Map<number, string>; existing: Map<string, boolean> }
@@ -231,7 +232,7 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
             </Field>
             <div className="space-y-3">
               <Field label="Qabul qilingan sana" htmlFor="imp-date">
-                <Input id="imp-date" type="date" value={date} max={todayTashkent()} onChange={(e) => setDate(e.target.value)} />
+                <DatePicker id="imp-date" value={date} max={todayTashkent()} onChange={setDate} className="w-full" />
               </Field>
               <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv,.txt" hidden onChange={(e) => { void onFile(e.target.files?.[0]); e.target.value = ''; }} />
               <Button className="w-full" icon={<FileSpreadsheet className="size-4" />} onClick={() => fileRef.current?.click()}>Excel fayl tanlash</Button>
