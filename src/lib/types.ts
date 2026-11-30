@@ -64,6 +64,8 @@ export interface Summary {
 }
 
 export interface PaymentList extends Totals {
+  /** Reyslar soni of the active payments in the list (all pages). */
+  trips?: number | string;
   from: string;
   to: string;
   items: Payment[];

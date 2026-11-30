@@ -6,6 +6,7 @@ import { todayTashkent } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import { useApi } from '../lib/live';
 import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, Input, PageHeader, useToast } from '../components/ui';
+import { MonthPicker, TimePicker } from '../components/Pickers';
 import TelegramTemplates, { type LinkedPerson } from '../components/TelegramTemplates';
 import Broadcasts from '../components/Broadcasts';
 import { useLive } from '../lib/live';
@@ -85,8 +86,7 @@ function ReportCard({ reportTime, setOverride }: { reportTime: string; setOverri
         action={<Badge tone="success"><Clock className="size-3.5" />{reportTime}</Badge>} />
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <Field label="Yuborish vaqti" htmlFor="report-time" hint={`${REPORT_TIME_MIN} dan ${REPORT_TIME_MAX} gacha, Toshkent vaqti`}>
-          <Input id="report-time" type="time" min={REPORT_TIME_MIN} max={REPORT_TIME_MAX} value={time}
-            onChange={(e) => setTime(e.target.value)} invalid={!valid} className="w-36" />
+          <TimePicker id="report-time" min={REPORT_TIME_MIN} max={REPORT_TIME_MAX} value={time} onChange={setTime} invalid={!valid} className="w-36" />
         </Field>
         <Button loading={busy === 'save'} disabled={!valid || time === reportTime} onClick={save}>Saqlash</Button>
         <Button variant="primary" icon={<Send className="size-4" />} loading={busy === 'send'} onClick={sendNow}>Hozir yuborish</Button>
@@ -119,12 +119,11 @@ function MonthlyCard() {
   };
   return (
     <Card>
-      <CardHeader title="Oylik hisobot" subtitle="Oy boʻyicha hamma tushum va rasxodlar. Har oyning oxirgi kuni 18:00 da sizga oʻzi keladi"
+      <CardHeader title="Oylik hisobot" subtitle="Oy boʻyicha hamma tushum va rasxodlar, izohlari bilan. Har oyning oxirgi kuni 18:00 da oʻzi keladi; kimga borishini pastda, “Oylik hisobot” xabarida belgilaysiz"
         action={<Badge tone="success"><CalendarRange className="size-3.5" />Oy oxiri · 18:00</Badge>} />
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <Field label="Qaysi oy" htmlFor="monthly-month" hint="Shu oy tanlansa, bugungacha boʻlgani yuboriladi">
-          <Input id="monthly-month" type="month" max={thisMonth} value={month}
-            onChange={(e) => setMonth(e.target.value)} invalid={!valid} className="w-44" />
+          <MonthPicker id="monthly-month" max={thisMonth} value={month} onChange={setMonth} className="w-48" />
         </Field>
         <Button variant="primary" icon={<Send className="size-4" />} loading={busy} disabled={!valid} onClick={sendNow}>Hozir yuborish</Button>
       </div>

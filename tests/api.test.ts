@@ -890,11 +890,14 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal((await w.call('POST', '/telegram/send-monthly', { month })).status, 403);
     assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2999-01' })).status, 400);
     assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2026-13' })).status, 400);
-    assert.equal((await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', chats: { group: true } })).status, 400, 'stays with the owner');
+    // An expense with a note: the note shows under its category, so "Boshqa" says what it was.
+    assert.equal((await owner.call('POST', '/expenses', { amount: 30000, source: 'cash', category: 'boshqa', note: 'Video registrator' })).status, 201);
     sent.length = 0;
     const monthly = await owner.call('POST', '/telegram/send-monthly', { month });
     assert.equal(monthly.status, 200, JSON.stringify(monthly.body));
-    assert.deepEqual(sent.map((x) => [x.method, Number(x.body.chat_id)]), [['sendMessage', 777]]);
+    await backgroundSettled();
+    assert.deepEqual(sent.map((x) => [x.method, Number(x.body.chat_id)]), [['sendMessage', 777]], 'only the owner until a group is picked');
+    assert.match(sent[0].body.text, /· Video registrator: 30 000 soʻm/);
     assert.match(sent[0].body.text, /yakuni/);
     assert.match(sent[0].body.text, /Umumiy tushum: <b>/);
     assert.match(sent[0].body.text, /Jami rasxod/);
@@ -905,6 +908,13 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal((await owner.call('POST', '/telegram/send-monthly', { month })).status, 400);
     assert.equal(sent.length, 0);
     await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', on: true });
+    // Like the other messages, it can also go to the group; with nobody picked, "Hozir yuborish" says so.
+    assert.equal((await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', chats: { personal: false, group: false } })).status, 200);
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month })).status, 400);
+    assert.equal((await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', chats: { personal: true, group: true } })).status, 200);
+    sent.length = 0;
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month })).status, 200);
+    assert.equal(new Set(sent.filter((x) => x.method === 'sendMessage').map((x) => Number(x.body.chat_id))).size, 2, 'owner and group');
     // By itself: nothing before the last day or before 18:00 on it, then once that month.
     Date.now = () => Date.parse('2026-12-30T14:00:00Z');
     assert.equal((await cron('Bearer cron-test')).body.monthly.reason, 'not-last-day');
