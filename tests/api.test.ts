@@ -905,8 +905,17 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     sent.length = 0;
     await owner.call('POST', '/telegram/send-monthly', { month });
     await backgroundSettled();
-    assert.match(sent[0].body.text, /• Tovar olib kelish \(2 marta\) — 120 000 soʻm/);
-    assert.doesNotMatch(sent[0].body.text, /3ta avto/);
+    assert.match(sent[0].body.text, /• Tovar olib kelish — 120 000 soʻm/);
+    assert.doesNotMatch(sent[0].body.text, /3ta avto|marta/);
+    // The owner turns notes on for goods and off for Boshqa.
+    assert.deepEqual((await owner.call('GET', '/telegram/monthly-notes')).body.hidden, ['tovar', 'tovar_olib_kelish']);
+    assert.equal((await w.call('PUT', '/telegram/monthly-notes', { hidden: [] })).status, 403);
+    assert.deepEqual((await owner.call('PUT', '/telegram/monthly-notes', { hidden: ['boshqa', 'nope'] })).body.hidden, ['boshqa']);
+    sent.length = 0;
+    await owner.call('POST', '/telegram/send-monthly', { month });
+    await backgroundSettled();
+    assert.match(sent[0].body.text, /◦ 3ta avto 03\.11 — 50 000/);
+    assert.doesNotMatch(sent[0].body.text, /Video registrator/);
     assert.match(sent[0].body.text, /yakuni/);
     assert.match(sent[0].body.text, /Umumiy tushum: <b>/);
     assert.match(sent[0].body.text, /Jami rasxod/);
