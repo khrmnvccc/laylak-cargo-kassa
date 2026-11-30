@@ -897,7 +897,8 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal(monthly.status, 200, JSON.stringify(monthly.body));
     await backgroundSettled();
     assert.deepEqual(sent.map((x) => [x.method, Number(x.body.chat_id)]), [['sendMessage', 777]], 'only the owner until a group is picked');
-    assert.match(sent[0].body.text, /· Video registrator: 30 000 soʻm/);
+    assert.match(sent[0].body.text, /◦ Video registrator — 30 000/);
+    assert.doesNotMatch(sent[0].body.text, /izohsiz/);
     assert.match(sent[0].body.text, /yakuni/);
     assert.match(sent[0].body.text, /Umumiy tushum: <b>/);
     assert.match(sent[0].body.text, /Jami rasxod/);
@@ -1735,4 +1736,16 @@ test('delivery: off until the owner switches it on; the bot takes locations and 
     globalThis.fetch = realFetch;
     await backgroundSettled();
   }
+});
+
+test('monthly report notes: the typed amount and a note that only repeats the category are dropped', async () => {
+  const { expenseNote } = await import('../server/router.js');
+  assert.equal(expenseNote('3812000 togamga', 3812000, 'Togʻamga'), '');
+  assert.equal(expenseNote('2700000 kassa 0', 2700000, 'Inkassa (pul topshirildi)'), 'Kassa 0');
+  assert.equal(expenseNote('250000 Avans (Muxlisa opcha)', 250000, 'Oylik va avans'), 'Avans (Muxlisa opcha)');
+  assert.equal(expenseNote('260000 tovar ob kelishga', 260000, 'Tovar olib kelish'), 'Tovar ob kelishga');
+  assert.equal(expenseNote('3ta avto 03.11', 170000, 'Tovar olib kelish'), '3ta avto 03.11');
+  assert.equal(expenseNote('Svet 200 000', 200000, 'Kommunal va aloqa'), 'Svet');
+  assert.equal(expenseNote(null, 5000, 'Boshqa'), '');
+  assert.equal(expenseNote('  ', 5000, 'Boshqa'), '');
 });

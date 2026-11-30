@@ -2291,6 +2291,26 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const lastDayOf = (month: string) => { const d = new Date(`${month}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + 1, 0); return d.toISOString().slice(0, 10); };
 const monthLabel = (month: string) => { const name = MONTHS[Number(month.slice(5, 7)) - 1]; return `${name[0].toUpperCase()}${name.slice(1)} ${month.slice(0, 4)}`; };
 
+const money = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const letters = (s: string) => s.toLowerCase().replace(/[^a-zа-яё]/gi, '');
+
+/**
+ * What an expense's note says, ready for the monthly list: the amount typed again at its start or end is dropped
+ * ("3812000 togamga" -> "togamga"), and a note that only repeats the category ("togamga" under Togʻamga) is no note.
+ */
+export function expenseNote(note: string | null, amount: number, label: string): string {
+  let text = String(note ?? '').replace(/\s+/g, ' ').trim();
+  const isAmount = (s: string) => Number(s.replace(/[\s.,]/g, '')) === amount;
+  const lead = text.match(/^(\d[\d\s.,]*)(?:\s*(?:soʻm|so'm|som|sum|сум))?\s*[-–—:]?\s*/i);
+  if (lead && isAmount(lead[1])) text = text.slice(lead[0].length);
+  const tail = text.match(/\s*[-–—:]?\s*(\d[\d\s.,]*)(?:\s*(?:soʻm|so'm|som|sum|сум))?$/i);
+  if (tail && tail.index && isAmount(tail[1])) text = text.slice(0, tail.index);
+  text = text.trim();
+  if (!text || letters(text) === letters(label)) return '';
+  if (text.length > 60) text = `${text.slice(0, 59)}…`;
+  return text[0].toUpperCase() + text.slice(1);
+}
+
 /** The month's summary, from its 1st to its last day (or to today, for the month still running). Null when switched off. */
 async function monthlyReportText(month: string): Promise<string | null> {
   const from = `${month}-01`;
@@ -2302,11 +2322,9 @@ async function monthlyReportText(month: string): Promise<string | null> {
   const branches = await allBranches();
   const [totals, expenses, byBranch, balance] = await Promise.all([
     totalsFor(from, to, branches.map((b) => b.id)),
-    // Same note in the same category counts once, so "Suvga" ten times is one line with its sum.
-    query<{ source: string; category: string; note: string; total: string; n: number }>(
-      `SELECT source, category, COALESCE(NULLIF(BTRIM(note), ''), '') AS note, SUM(amount)::bigint AS total, COUNT(*)::int AS n FROM expenses
-        WHERE voided_at IS NULL AND spent_at >= ${start} AND spent_at < ${end}
-        GROUP BY source, category, COALESCE(NULLIF(BTRIM(note), ''), '') ORDER BY SUM(amount) DESC`, [from, to]),
+    query<{ source: string; category: string; note: string | null; total: string }>(
+      `SELECT source, category, note, amount AS total FROM expenses
+        WHERE voided_at IS NULL AND spent_at >= ${start} AND spent_at < ${end} ORDER BY amount DESC`, [from, to]),
     branches.length > 1
       ? query<{ branch_id: number; total: string }>(
         `SELECT p.branch_id::int AS branch_id, SUM(p.amount)::bigint AS total FROM payments p
@@ -2316,22 +2334,30 @@ async function monthlyReportText(month: string): Promise<string | null> {
              FROM (${LEDGER_SQL}) l WHERE at < ($1::date + 1)::timestamp AT TIME ZONE '${TZ}' GROUP BY source`, [to]),
   ]);
   const sumOf = (source: string) => expenses.filter((e) => e.source === source).reduce((n, e) => n + Number(e.total), 0);
-  // Each category with its sum, and under it what was written in the notes (so "Boshqa" or an advance says what and to whom).
+  // Each category with its sum, and under it only what was written in the notes (who got an advance, what "Boshqa" was).
+  // Expenses without a note add to the sum and show no line; the same note is one line with its sum.
   const listOf = (source: string) => {
     const rows = expenses.filter((e) => e.source === source);
     const categories = [...new Set(rows.map((e) => e.category))]
       .map((c) => ({ c, items: rows.filter((e) => e.category === c), total: rows.filter((e) => e.category === c).reduce((n, e) => n + Number(e.total), 0) }))
       .sort((a, b) => b.total - a.total);
     return categories.map(({ c, items, total }) => {
-      const lines = [`   ${EXPENSE_LABELS[c] ?? c}: ${som(total)}`];
-      if (items.some((e) => e.note)) {
-        const MAX = 25;
-        for (const e of items.slice(0, MAX)) {
-          const note = e.note ? (e.note.length > 70 ? `${e.note.slice(0, 69)}…` : e.note).replace(/\s+/g, ' ') : 'izohsiz';
-          lines.push(`      · ${note}${e.n > 1 ? ` (${e.n} marta)` : ''}: ${som(e.total)}`);
-        }
-        if (items.length > MAX) lines.push(`      · yana ${items.length - MAX} xil: ${som(items.slice(MAX).reduce((n, e) => n + Number(e.total), 0))}`);
+      const label = EXPENSE_LABELS[c] ?? c;
+      const lines = [`• ${label} — ${som(total)}`];
+      const notes = new Map<string, { text: string; total: number; n: number }>();
+      for (const e of items) {
+        const text = expenseNote(e.note, Number(e.total), label);
+        if (!text) continue;
+        const key = text.toLowerCase();
+        const seen = notes.get(key) ?? { text, total: 0, n: 0 };
+        seen.total += Number(e.total);
+        seen.n += 1;
+        notes.set(key, seen);
       }
+      const list = [...notes.values()].sort((a, b) => b.total - a.total);
+      const MAX = 20;
+      for (const x of list.slice(0, MAX)) lines.push(`     ◦ ${x.text}${x.n > 1 ? ` (${x.n} marta)` : ''} — ${money(x.total)}`);
+      if (list.length > MAX) lines.push(`     ◦ yana ${list.length - MAX} ta izoh — ${money(list.slice(MAX).reduce((n, x) => n + x.total, 0))}`);
       return lines.join('\n');
     }).join('\n');
   };
