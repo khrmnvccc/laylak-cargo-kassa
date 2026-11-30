@@ -221,7 +221,8 @@ async function everyChat(config: TelegramConfig, kind: MessageKind, log: { templ
   const settings = await getTemplateSettings().catch((): TemplateSettings => ({ texts: {}, off: [] }));
   const where = settings.chats?.[log.template as TemplateKey];
   // Reports reach the group only when the owner picks it, and the owner's own pause never stops them.
-  const groupWants = where?.group ?? (kind === 'reports' ? false : kind === 'payments' ? config.groupPayments !== false : config.groupCancels !== false);
+  // Reports and new expenses reach the group only when the owner picks it.
+  const groupWants = where?.group ?? (kind === 'reports' || log.template === 'expense' ? false : kind === 'payments' ? config.groupPayments !== false : config.groupCancels !== false);
   const personalWants = where?.personal !== false;
   const targets: Array<{ chatId: number; which: 'personal' | 'group' | 'staff'; name?: string }> = [];
   if (config.chatId && (kind === 'reports' || !config.personalPaused) && personalWants) targets.push({ chatId: config.chatId, which: 'personal' });
@@ -264,7 +265,7 @@ async function everyChat(config: TelegramConfig, kind: MessageKind, log: { templ
 // The same messages also come as site notifications (web push) to the devices that switched them on:
 // the owner gets every message they did not turn off for their own chat, staff the ones picked for them on Xabarlar.
 const PUSH_PAGE: Record<TemplateKey, string> = {
-  payment: '/#/operations', paymentVoid: '/#/operations', expenseVoid: '/#/operations', orderDelete: '/#/orders', checkIn: '/#/attendance', checkOut: '/#/attendance', dailyReport: '/#/daily', monthlyReport: '/#/balance',
+  payment: '/#/operations', paymentVoid: '/#/operations', expense: '/#/balance', expenseVoid: '/#/balance', orderDelete: '/#/orders', checkIn: '/#/attendance', checkOut: '/#/attendance', dailyReport: '/#/daily', monthlyReport: '/#/balance',
 };
 
 /** Telegram HTML -> plain text for a notification. */
@@ -276,12 +277,12 @@ export function plainText(html: string, max = 400) {
 }
 
 /** Never throws. */
-export async function pushTemplate(key: TemplateKey, html: string) {
+export async function pushTemplate(key: TemplateKey, html: string, url?: string) {
   try {
     const settings = await getTemplateSettings().catch((): TemplateSettings => ({ texts: {}, off: [] }));
     if (settings.off.includes(key)) return;
     const to = pushTargets(settings.chats?.[key], STAFF_TEMPLATES.includes(key));
-    await pushTo({ owner: to.owner, users: to.staff }, { title: TEMPLATE_BY_KEY[key].title, body: plainText(html), url: PUSH_PAGE[key] });
+    await pushTo({ owner: to.owner, users: to.staff }, { title: TEMPLATE_BY_KEY[key].title, body: plainText(html), url: url || PUSH_PAGE[key] });
   } catch (error) {
     console.error('Push failed', error);
   }

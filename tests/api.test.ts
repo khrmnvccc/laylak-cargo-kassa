@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { handleApi } from '../server/router.js';
 import { getPool } from '../server/db.js';
 import { backgroundSettled } from '../server/background.js';
+import webpush from 'web-push';
 
 process.env.ADMIN_SETUP_KEY ||= 'test-key';
 // The evening report also goes out on ordinary requests after its time; the telegram test switches that on itself.
@@ -623,7 +624,12 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal((await owner.call('PUT', '/telegram/personal/pause', { paused: false })).body.telegram.personalPaused, false);
 
     // A cancelled expense is reported too, like a cancelled payment.
+    sent.length = 0;
     const exp = await owner.call('POST', '/expenses', { amount: 7000, source: 'cash', category: 'paket', note: 'sinov' });
+    await backgroundSettled();
+    // A new expense goes to the owner's chat; the group gets it only when the owner picks it.
+    assert.match(sent[0]?.body.text ?? '', /Rasxod · 7 000 soʻm[\s\S]*1-kassa \(naqd\)[\s\S]*sinov/);
+    assert.deepEqual(sent.map((x) => Number(x.body.chat_id)), [777]);
     sent.length = 0;
     assert.equal((await owner.call('POST', `/expenses/${exp.body.expense.id}/void`, { reason: 'xato yozildi' })).status, 200);
     await backgroundSettled();
@@ -671,8 +677,10 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     await backgroundSettled();
     assert.deepEqual(sent.map((x) => Number(x.body.chat_id)).sort(), [-1001, 777], 'cancel alerts still go to the group');
     await owner.call('PUT', '/telegram/group/kinds', { payments: true, cancels: false });
+    const exp5 = await owner.call('POST', '/expenses', { amount: 5000, source: 'cash', category: 'paket', note: 'x' });
+    await backgroundSettled();
     sent.length = 0;
-    await owner.call('POST', `/expenses/${(await owner.call('POST', '/expenses', { amount: 5000, source: 'cash', category: 'paket', note: 'x' })).body.expense.id}/void`, { reason: 'sinov uchun' });
+    await owner.call('POST', `/expenses/${exp5.body.expense.id}/void`, { reason: 'sinov uchun' });
     await backgroundSettled();
     assert.deepEqual(sent.map((x) => Number(x.body.chat_id)), [777], 'cancel alerts only to the owner');
     await owner.call('PUT', '/telegram/group/kinds', { payments: true, cancels: true });
@@ -892,6 +900,7 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2026-13' })).status, 400);
     // An expense with a note: the note shows under its category, so "Boshqa" says what it was.
     assert.equal((await owner.call('POST', '/expenses', { amount: 30000, source: 'cash', category: 'boshqa', note: 'Video registrator' })).status, 201);
+    await backgroundSettled();
     sent.length = 0;
     const monthly = await owner.call('POST', '/telegram/send-monthly', { month });
     assert.equal(monthly.status, 200, JSON.stringify(monthly.body));
@@ -902,6 +911,7 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     // Goods: only how many times and how much, no notes.
     assert.equal((await owner.call('POST', '/expenses', { amount: 50000, source: 'cash', category: 'tovar_olib_kelish', note: '3ta avto 03.11' })).status, 201);
     assert.equal((await owner.call('POST', '/expenses', { amount: 70000, source: 'cash', category: 'tovar_olib_kelish', note: 'avia 11.11' })).status, 201);
+    await backgroundSettled();
     sent.length = 0;
     await owner.call('POST', '/telegram/send-monthly', { month });
     await backgroundSettled();
@@ -1765,4 +1775,37 @@ test('monthly report notes: the typed amount and a note that only repeats the ca
   assert.equal(expenseNote('Svet 200 000', 200000, 'Kommunal va aloqa'), 'Svet');
   assert.equal(expenseNote(null, 5000, 'Boshqa'), '');
   assert.equal(expenseNote('  ', 5000, 'Boshqa'), '');
+});
+
+test('site notifications: a new expense notifies the owner, and a payment notification opens that payment', async () => {
+  const admin = new Client();
+  admin.branch = 1;
+  assert.equal((await admin.call('POST', '/auth/login', { username: 'admin', password: 'password123' })).status, 200);
+  const sent: any[] = [];
+  const realSend = webpush.sendNotification;
+  const realFetch = globalThis.fetch;
+  (webpush as any).sendNotification = async (sub: any, payload: string) => { sent.push({ endpoint: sub.endpoint, ...JSON.parse(payload) }); return { statusCode: 201 }; };
+  globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 })) as typeof fetch;
+  try {
+    const sub = { endpoint: 'https://push.invalid/owner-phone', keys: { p256dh: 'p', auth: 'a' } };
+    assert.equal((await admin.call('POST', '/push/subscribe', { subscription: sub })).status, 200);
+    const exp = await admin.call('POST', '/expenses', { amount: 300000, source: 'cash', category: 'boshqa', note: 'Muxlisa opchaga avans' });
+    assert.equal(exp.status, 201, JSON.stringify(exp.body));
+    const pay = await admin.call('POST', '/payments', { photos: PHOTOS, clientCode: 'PUSH-1', amount: 50000, method: 'cash' });
+    assert.equal(pay.status, 201, JSON.stringify(pay.body));
+    await backgroundSettled();
+    const expensePush = sent.find((m) => m.title === 'Rasxod qoʻshildi');
+    assert.ok(expensePush, JSON.stringify(sent));
+    assert.match(expensePush.body, /Rasxod · 300 000 soʻm[\s\S]*1-kassa \(naqd\)[\s\S]*Muxlisa opchaga avans/);
+    assert.equal(expensePush.url, '/#/balance');
+    const paymentPush = sent.find((m) => m.title === 'Toʻlov qabul qilindi' && /PUSH-1/.test(m.body));
+    assert.ok(paymentPush, JSON.stringify(sent));
+    assert.equal(paymentPush.url, `/#/operations?payment=${pay.body.payment.id}`);
+    // Without a tag the phone must not be asked to renotify (Chrome drops such a notification).
+    assert.equal(paymentPush.tag, undefined);
+    await admin.call('POST', '/push/unsubscribe', { endpoint: sub.endpoint });
+  } finally {
+    (webpush as any).sendNotification = realSend;
+    globalThis.fetch = realFetch;
+  }
 });

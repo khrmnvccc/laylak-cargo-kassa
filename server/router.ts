@@ -431,7 +431,7 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
     method: cashPart === null ? method : `Naqd + ${METHOD_LABEL[method] || method}`, amount, by: ctx.user!.full_name, at: payment[0].paid_at, note, branch: payment[0].branch_id,
     lines: [`${clientCode}${clientName ? ` · ${clientName}` : ''}`],
     details: cashPart === null ? undefined : [`Naqd: ${som(cashPart)}`, `${METHOD_LABEL[method] || method}: ${som(amount - cashPart)}`],
-  }), photos.length ? photos as Buffer[] : null));
+  }), photos.length ? photos as Buffer[] : null, payment[0].id));
   return { status: 201, body: { payment: payment[0], payments: payment, telegram } };
 });
 
@@ -449,14 +449,20 @@ async function reportLater(user: AuthUser | null, entityId: string | null, send:
 
 /** Telegram caption for a payment the kassa just saved: type and sum first, then who and what. */
 /** Sends the payment message (with its pictures, if any) unless the owner switched it off. */
-function sendIfOn(caption: string | null, photos: Buffer[] | null) {
+function sendIfOn(caption: string | null, photos: Buffer[] | null, paymentId?: string | null) {
   if (caption === null) return Promise.resolve('off' as const);
-  background(pushTemplate('payment', caption));
+  // Tapping the notification opens this very payment.
+  background(pushTemplate('payment', caption, paymentId ? `/#/operations?payment=${paymentId}` : undefined));
   return photos?.length ? reportPhotos(photos, caption) : reportText(caption);
 }
 
+/** 30.11.2026 16:39 in Tashkent time. */
+function tashkentTime(at: string | Date) {
+  const when = new Date(new Date(at).getTime() + 5 * 3600_000).toISOString();
+  return `${when.slice(8, 10)}.${when.slice(5, 7)}.${when.slice(0, 4)} ${when.slice(11, 16)}`;
+}
+
 async function paymentCaption(p: { method: string; amount: number; by: string; at: string | Date; note?: string; lines: string[]; details?: string[]; head?: string; branch?: number }) {
-  const when = new Date(new Date(p.at).getTime() + 5 * 3600_000).toISOString();
   // With more than one branch the message says which one the money came to.
   const branches = await allBranches();
   const branch = branches.length > 1 ? branches.find((b) => b.id === p.branch)?.name : undefined;
@@ -464,7 +470,7 @@ async function paymentCaption(p: { method: string; amount: number; by: string; a
   return messageText('payment', {
     belgi: p.method === 'cash' ? '💵' : '💳', turi: METHOD_LABEL[p.method] || p.method, summa: som(p.amount),
     sarlavha: p.head, mijoz: p.lines.join('\n'), tafsilot: (p.details || []).join('\n'), kim: p.by,
-    vaqt: `${when.slice(8, 10)}.${when.slice(5, 7)}.${when.slice(0, 4)} ${when.slice(11, 16)}`, izoh: p.note,
+    vaqt: tashkentTime(p.at), izoh: p.note,
   });
 }
 
@@ -750,7 +756,7 @@ route('POST', '/orders/:id/pay', 'payments.create', async (ctx) => {
     method, amount: Number(o.amount), by: ctx.user!.full_name, at: result.payment.paid_at, branch: result.payment.branch_id,
     head: `📦 Stiker ${o.scan_code}`,
     lines: [`${o.client_code}${o.client_name ? ` · ${o.client_name}` : ''}`], details,
-  }), null));
+  }), null, result.payment.id));
   return { ...result, telegram };
 });
 
@@ -978,7 +984,7 @@ route('POST', '/receipts/confirm', 'payments.create', async (ctx) => {
     head: [head, receipt.sender && `· ${receipt.sender}`].filter(Boolean).join(' '),
     lines: orders.map((o: { clientCode: string; clientName: string; orderNo: string; transport: string; amount: number }) =>
       `• ${o.clientCode}${o.clientName ? ` ${o.clientName}` : ''}${o.orderNo ? ` №${o.orderNo}` : ''}${o.transport ? ` ${o.transport}` : ''} — ${som(o.amount)}`),
-  }), photos));
+  }), photos, saved[0]?.id));
   return { status: 201, body: { payments: saved, telegram } };
 });
 
@@ -1891,6 +1897,11 @@ route('POST', '/expenses', 'kassa', async (ctx) => {
     await audit(db, ctx.user, 'expense_create', 'expense', inserted.rows[0].id, { amount, source: b.source, category: b.category });
     return inserted.rows[0];
   });
+  background(messageText('expense', {
+    turkum: EXPENSE_LABELS[expense.category] ?? expense.category, summa: som(expense.amount),
+    kassa: expense.source === 'card' ? '2-kassa (karta)' : '1-kassa (naqd)', kim: ctx.user!.full_name,
+    vaqt: tashkentTime(expense.spent_at), izoh: expense.note,
+  }).then((text) => notify(text, 'expense')));
   return { status: 201, body: { expense } };
 });
 
@@ -3061,7 +3072,8 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 });
 
 // Vercel Cron calls this every hour of the afternoon and evening (vercel.json; on the free plan each run lands
-// somewhere inside its hour). It sends at most one report per day, and only after the chosen time,
+// somewhere inside its hour), and .github/workflows/report-clock.yml every 5 minutes so reports come on time.
+// It sends at most one report per day, and only after the chosen time,
 // so calling it by hand cannot spam the owner.
 route('GET', '/cron/daily', 'public', async (ctx) => {
   const secret = process.env.CRON_SECRET;

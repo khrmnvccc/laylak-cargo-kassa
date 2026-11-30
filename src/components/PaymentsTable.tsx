@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Ban, ChevronRight, Printer } from 'lucide-react';
 import { printPaymentLabel } from '../lib/print';
 import { api } from '../lib/api';
@@ -10,8 +10,16 @@ import type { Payment } from '../lib/types';
 import { Alert, Avatar, Badge, Button, Field, MethodBadge, Modal, Textarea, cx, td, th, useToast } from './ui';
 import { can } from '../lib/perms';
 
-export function PaymentsTable({ items, showDate = true, compact = false, list = false }: { items: Payment[]; showDate?: boolean; compact?: boolean; list?: boolean }) {
+export function PaymentsTable({ items, showDate = true, compact = false, list = false, openId, onOpened }: {
+  items: Payment[]; showDate?: boolean; compact?: boolean; list?: boolean;
+  /** Opens this payment's details at once (a tapped notification); onOpened runs once it is shown. */
+  openId?: string | null; onOpened?: () => void;
+}) {
   const [selected, setSelected] = useState<Payment | null>(null);
+  useEffect(() => {
+    const hit = openId ? items.find((p) => p.id === openId) : undefined;
+    if (hit) { setSelected(hit); onOpened?.(); }
+  }, [openId, items]);
   return (
     <>
       {/* Desktop */}
