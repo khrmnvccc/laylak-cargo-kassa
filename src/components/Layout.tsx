@@ -173,6 +173,20 @@ export function LangSwitch() {
   );
 }
 
+/** Day or night look, in the menu (the header has Monitoring in its place). */
+function ThemeSwitch({ theme }: { theme: ReturnType<typeof useTheme> }) {
+  return (
+    <button type="button" onClick={theme.toggle} role="switch" aria-checked={theme.isDark}
+      className="mb-2 flex h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-sm font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink">
+      {theme.isDark ? <Moon className="size-[18px]" /> : <Sun className="size-[18px]" />}
+      <span className="flex-1 text-left">Tungi rejim</span>
+      <span className={cx('relative h-6 w-10 shrink-0 rounded-full transition-colors', theme.isDark ? 'bg-primary' : 'bg-line-strong')}>
+        <span className={cx('absolute top-0.5 size-5 rounded-full bg-white shadow-soft transition-all', theme.isDark ? 'left-[18px]' : 'left-0.5')} />
+      </span>
+    </button>
+  );
+}
+
 function Credit() {
   return (
     <a href="https://t.me/khrmnvccc" target="_blank" rel="noopener noreferrer" className="mt-2 block text-center text-[11px] text-ink-3 hover:text-ink">
@@ -208,6 +222,7 @@ export function Layout({ page, user, onLogout, children }: { page: Page; user: U
       <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col border-r border-line bg-surface glass px-3 py-5 lg:flex">
         <div className="px-2"><Logo /></div>
         <div className="mt-7 flex-1 overflow-y-auto scrollbar-thin"><NavLinks page={page} user={user} /></div>
+        <ThemeSwitch theme={theme} />
         <LangSwitch />
         <UserCard user={user} onLogout={onLogout} />
         <Credit />
@@ -223,6 +238,7 @@ export function Layout({ page, user, onLogout, children }: { page: Page; user: U
               <IconButton label="Yopish" onClick={() => setDrawer(false)}><X className="size-5" /></IconButton>
             </div>
             <div className="mt-7 flex-1 overflow-y-auto"><NavLinks page={page} user={user} onNavigate={() => setDrawer(false)} /></div>
+            <ThemeSwitch theme={theme} />
             <LangSwitch />
             <UserCard user={user} onLogout={onLogout} />
             <Credit />
@@ -244,9 +260,12 @@ export function Layout({ page, user, onLogout, children }: { page: Page; user: U
             <AttendanceButton />
             <SyncIndicator />
             <PushBell />
-            <IconButton label={theme.isDark ? 'Yorugʻ rejim' : 'Qorongʻi rejim'} onClick={theme.toggle}>
-              {theme.isDark ? <Sun className="size-[18px]" /> : <Moon className="size-[18px]" />}
-            </IconButton>
+            {canSee(user, 'monitoring') && (
+              <a href={href('monitoring')} aria-label="Monitoring" title="Monitoring"
+                className={cx('grid size-9 place-items-center rounded-lg transition-colors hover:bg-surface-2', page === 'monitoring' ? 'bg-surface-2 text-ink' : 'text-ink-2')}>
+                <PieChart className="size-[18px]" />
+              </a>
+            )}
             {page !== 'kassa' && canSee(user, 'kassa') && (
               <a href={href('kassa')} className="hidden sm:block">
                 <Button variant="primary" icon={<Plus className="size-4" />}>Yangi toʻlov</Button>
