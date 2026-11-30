@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, Image as ImageIcon, LogIn, LogOut, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
+import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, HandCoins, Image as ImageIcon, LogIn, LogOut, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import { EXPENSE_CATEGORIES } from '../lib/expenses';
 import { useApi } from '../lib/live';
@@ -10,7 +10,7 @@ import {
 import { Alert, Button, Card, ErrorState, useToast } from './ui';
 
 const ICONS: Record<TemplateKey, typeof Wallet> = {
-  payment: Wallet, paymentVoid: Undo2, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange,
+  payment: Wallet, expense: HandCoins, paymentVoid: Undo2, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange,
 };
 const LOG_TITLES: Record<string, string> = { ...Object.fromEntries(TEMPLATES.map((t) => [t.key, t.title])), test: 'Sinov xabari', other: 'Xabar' };
 
@@ -152,7 +152,7 @@ export default function TelegramTemplates({ group, personalName, people }: { gro
   // Where each message goes. The reports (the evening one with the files and the backup) only ever go to the owner.
   const ownerOnly = (k: TemplateKey) => OWNER_ONLY_TEMPLATES.includes(k);
   const toMe = (k: TemplateKey) => ownerOnly(k) || settings.chats?.[k]?.personal !== false;
-  const toGroup = (k: TemplateKey) => !ownerOnly(k) && (settings.chats?.[k]?.group ?? (k === 'monthlyReport' ? false : k === 'payment' ? group.payments : group.cancels));
+  const toGroup = (k: TemplateKey) => !ownerOnly(k) && (settings.chats?.[k]?.group ?? (k === 'monthlyReport' || k === 'expense' ? false : k === 'payment' ? group.payments : group.cancels));
   const onCount = TEMPLATES.filter((t) => isOn(t.key)).length;
   const preview = useMemo(() => renderTemplate(text, sampleValues(key)), [text, key]);
 

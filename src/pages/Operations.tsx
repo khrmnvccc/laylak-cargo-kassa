@@ -32,6 +32,10 @@ export default function Operations({ params }: { params: URLSearchParams }) {
   const [page, setPage] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
+  // A tapped payment notification comes here as ?payment=<id> and opens that payment.
+  const [openId, setOpenId] = useState(params.get('payment'));
+  useEffect(() => { if (params.get('payment')) setOpenId(params.get('payment')); }, [params]);
+  const opened = () => { setOpenId(null); window.history.replaceState(null, '', '#/operations'); };
 
   useEffect(() => {
     const id = setTimeout(() => setDebounced(search.trim()), 300);
@@ -134,7 +138,7 @@ export default function Operations({ params }: { params: URLSearchParams }) {
           <EmptyState title="Operatsiya topilmadi" description={`${rangeLabel(range.from, range.to)} oraligʻida filtrlarga mos toʻlov yoʻq.`} />
         ) : (
           <>
-            <PaymentsTable items={data.items} />
+            <PaymentsTable items={data.items} openId={openId} onOpened={opened} />
             <div className="flex items-center justify-between border-t border-line px-4 py-3 text-sm text-ink-3">
               <span className="num">{page * PAGE_SIZE + 1}–{Math.min((page + 1) * PAGE_SIZE, data.count)} / {data.count}</span>
               <div className="flex items-center gap-1">

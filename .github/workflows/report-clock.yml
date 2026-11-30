@@ -1,0 +1,25 @@
+# Wakes the site every 5 minutes from 12:00 to 23:55 Tashkent time, so the evening report, the monthly
+# report and planned messages go out close to their time even when nobody has the site open.
+# (Vercel's free-plan cron runs only once an hour, anywhere inside that hour.)
+# The endpoint sends each report at most once and only after its time, so extra calls are harmless.
+name: Report clock
+
+on:
+  schedule:
+    - cron: '*/5 7-18 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call the report endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          auth=()
+          if [ -n "$CRON_SECRET" ]; then auth=(-H "Authorization: Bearer $CRON_SECRET"); fi
+          curl -fsS --max-time 60 "${auth[@]}" "https://laylak-cargo-kassa-fc6x.vercel.app/api/cron/daily?t=gh" -o /dev/null -w '%{http_code}\n'
