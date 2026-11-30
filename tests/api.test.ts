@@ -883,6 +883,39 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal(sent.filter((s) => s.method === 'sendMessage').length, 1, 'and only once');
     assert.equal((await cron('Bearer cron-test')).body.reason, 'already-sent');
     process.env.DAILY_REPORT_ON_REQUEST = 'off';
+
+    // Monthly report: only the owner, any month up to this one; it lists tushum and rasxod by kassa.
+    Date.now = realNow;
+    const month = today.slice(0, 7);
+    assert.equal((await w.call('POST', '/telegram/send-monthly', { month })).status, 403);
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2999-01' })).status, 400);
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2026-13' })).status, 400);
+    assert.equal((await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', chats: { group: true } })).status, 400, 'stays with the owner');
+    sent.length = 0;
+    const monthly = await owner.call('POST', '/telegram/send-monthly', { month });
+    assert.equal(monthly.status, 200, JSON.stringify(monthly.body));
+    assert.deepEqual(sent.map((x) => [x.method, Number(x.body.chat_id)]), [['sendMessage', 777]]);
+    assert.match(sent[0].body.text, /yakuni/);
+    assert.match(sent[0].body.text, /Umumiy tushum: <b>/);
+    assert.match(sent[0].body.text, /Jami rasxod/);
+    assert.match(sent[0].body.text, /Kassada qoldi/);
+    // Switched off: "Hozir yuborish" says so, and nothing goes out.
+    await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', on: false });
+    sent.length = 0;
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month })).status, 400);
+    assert.equal(sent.length, 0);
+    await owner.call('PUT', '/telegram/templates', { key: 'monthlyReport', on: true });
+    // By itself: nothing before the last day or before 18:00 on it, then once that month.
+    Date.now = () => Date.parse('2026-12-30T14:00:00Z');
+    assert.equal((await cron('Bearer cron-test')).body.monthly.reason, 'not-last-day');
+    Date.now = () => Date.parse('2026-12-31T12:30:00Z'); // 17:30 in Tashkent
+    assert.equal((await cron('Bearer cron-test')).body.monthly.reason, 'early');
+    Date.now = () => Date.parse('2026-12-31T13:10:00Z'); // 18:10 in Tashkent
+    sent.length = 0;
+    const endOfMonth = await cron('Bearer cron-test');
+    assert.equal(endOfMonth.body.monthly.sent, true, JSON.stringify(endOfMonth.body));
+    assert.ok(sent.some((x) => x.method === 'sendMessage' && /Dekabr 2026 yakuni/.test(x.body.text)));
+    assert.equal((await cron('Bearer cron-test')).body.monthly.reason, 'already-sent');
   } finally {
     globalThis.fetch = realFetch;
     Date.now = realNow;

@@ -31,7 +31,7 @@ import { MAX_FEE, MAX_LABEL, MAX_STOPS } from '../src/lib/delivery.js';
 import { gzipSync } from 'node:zlib';
 import { createHash, randomInt } from 'node:crypto';
 import { EXPENSE_LABELS } from '../src/lib/excelSheets.js';
-import { MAX_TEMPLATE_LENGTH, STAFF_TEMPLATES, TEMPLATE_BY_KEY, renderTemplate, sampleValues, type TemplateChats, type TemplateKey } from '../src/lib/tgTemplates.js';
+import { MAX_TEMPLATE_LENGTH, OWNER_ONLY_TEMPLATES, STAFF_TEMPLATES, TEMPLATE_BY_KEY, renderTemplate, sampleValues, type TemplateChats, type TemplateKey } from '../src/lib/tgTemplates.js';
 import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } from '../src/lib/reportTime.js';
 import { DEFAULT_PAGE_SETTINGS, cleanPageSettings } from '../src/lib/pageConfig.js';
 import { cleanBrand } from '../src/lib/brandConfig.js';
@@ -2284,6 +2284,107 @@ async function dailyReportText(date: string): Promise<string | null> {
   });
 }
 
+// ---------- monthly report: every tushum and rasxod of one month, in one message ----------
+
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const lastDayOf = (month: string) => { const d = new Date(`${month}-01T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() + 1, 0); return d.toISOString().slice(0, 10); };
+const monthLabel = (month: string) => { const name = MONTHS[Number(month.slice(5, 7)) - 1]; return `${name[0].toUpperCase()}${name.slice(1)} ${month.slice(0, 4)}`; };
+
+/** The month's summary, from its 1st to its last day (or to today, for the month still running). Null when switched off. */
+async function monthlyReportText(month: string): Promise<string | null> {
+  const from = `${month}-01`;
+  const last = lastDayOf(month);
+  const today = todayTashkent();
+  const to = last < today ? last : today;
+  const start = `($1::date)::timestamp AT TIME ZONE '${TZ}'`;
+  const end = `($2::date + 1)::timestamp AT TIME ZONE '${TZ}'`;
+  const branches = await allBranches();
+  const [totals, expenses, byBranch, balance] = await Promise.all([
+    totalsFor(from, to, branches.map((b) => b.id)),
+    query<{ source: string; category: string; total: string }>(
+      `SELECT source, category, SUM(amount)::bigint AS total FROM expenses
+        WHERE voided_at IS NULL AND spent_at >= ${start} AND spent_at < ${end}
+        GROUP BY source, category ORDER BY SUM(amount) DESC`, [from, to]),
+    branches.length > 1
+      ? query<{ branch_id: number; total: string }>(
+        `SELECT p.branch_id::int AS branch_id, SUM(p.amount)::bigint AS total FROM payments p
+          WHERE p.voided_at IS NULL AND ${RANGE_SQL(1, 2)} GROUP BY p.branch_id`, [from, to])
+      : Promise.resolve([]),
+    query(`SELECT source, COALESCE(SUM(income - expense + adjustment), 0)::bigint AS closing
+             FROM (${LEDGER_SQL}) l WHERE at < ($1::date + 1)::timestamp AT TIME ZONE '${TZ}' GROUP BY source`, [to]),
+  ]);
+  const sumOf = (source: string) => expenses.filter((e) => e.source === source).reduce((n, e) => n + Number(e.total), 0);
+  const listOf = (source: string) => expenses.filter((e) => e.source === source)
+    .map((e) => `   ${EXPENSE_LABELS[e.category] ?? e.category}: ${som(e.total)}`).join('\n');
+  const cash = sumOf('cash');
+  const card = sumOf('card');
+  const bal = Object.fromEntries(balance.map((b: any) => [b.source, b.closing]));
+  const monthName = MONTHS[Number(month.slice(5, 7)) - 1];
+  return messageText('monthlyReport', {
+    oy: monthLabel(month),
+    davr: `${Number(from.slice(8))}–${Number(to.slice(8))} ${monthName}`,
+    jami: som(totals.total), soni: String(totals.count),
+    turlar: ['cash', 'card', 'yandex', 'pochta'].filter((m) => Number(totals[m])).map((m) => `   ${METHOD_LABEL[m]}: ${som(totals[m])}`).join('\n'),
+    filiallar: byBranch.length ? byBranch.map((b) => `   🏢 ${branches.find((x) => x.id === b.branch_id)?.name ?? `Filial ${b.branch_id}`}: ${som(b.total)}`).join('\n') : '',
+    rasxod: som(cash + card),
+    rasxod_naqd: cash ? som(cash) : '', rasxod_naqd_royxat: listOf('cash'),
+    rasxod_karta: card ? som(card) : '', rasxod_karta_royxat: listOf('card'),
+    farq: `${Number(totals.total) - cash - card < 0 ? '−' : ''}${som(Math.abs(Number(totals.total) - cash - card))}`,
+    qoldiq_naqd: balance.length ? som(bal.cash || 0) : '', qoldiq_karta: balance.length ? som(bal.card || 0) : '',
+  });
+}
+
+/** Sends one month's summary to the owner. False when the owner switched the message off. */
+async function sendMonthlyReport(month: string): Promise<boolean> {
+  if (!(await getTelegram())?.chatId) throw new HttpError(400, 'Telegram ulanmagan');
+  const text = await monthlyReportText(month);
+  if (!text) return false;
+  await sendMessage(text, undefined, 'monthlyReport');
+  return true;
+}
+
+// The monthly report comes by itself on the last day of every month at this time (Tashkent).
+const MONTHLY_REPORT_TIME = '18:00';
+
+/** Once a month: on its last day, after 18:00. The month is claimed in app_meta first, so it never goes twice. */
+async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string }> {
+  const today = todayTashkent();
+  if (addDays(today, 1).slice(0, 7) === today.slice(0, 7)) return { sent: false, reason: 'not-last-day' };
+  const [h, m] = MONTHLY_REPORT_TIME.split(':').map(Number);
+  if (tashkentMinutes() < h * 60 + m) return { sent: false, reason: 'early' };
+  const month = today.slice(0, 7);
+  if (monthlySentFor === month) return { sent: false, reason: 'already-sent' };
+  const claimed = await query(
+    `INSERT INTO app_meta (key, value) VALUES ('monthly_report', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      WHERE app_meta.value->>'month' IS DISTINCT FROM $2
+     RETURNING key`,
+    [JSON.stringify({ month }), month],
+  );
+  monthlySentFor = month;
+  if (!claimed.length) return { sent: false, reason: 'already-sent' };
+  try {
+    const sent = await sendMonthlyReport(month);
+    return sent ? { sent: true } : { sent: false, reason: 'off' };
+  } catch (error) {
+    monthlySentFor = null;
+    await query(`DELETE FROM app_meta WHERE key = 'monthly_report'`);
+    if (error instanceof HttpError && error.status === 400) return { sent: false, reason: 'not-connected' };
+    throw error;
+  }
+}
+let monthlySentFor: string | null = null;
+
+// "Hozir yuborish": the owner sends a month's report whenever they like (this month so far, or an earlier one).
+route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
+  const today = todayTashkent();
+  const month = String(ctx.body?.month ?? today.slice(0, 7)).trim();
+  if (!MONTH_RE.test(month) || month > today.slice(0, 7)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
+  if (!(await sendMonthlyReport(month))) throw new HttpError(400, 'Oylik hisobot oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
+  await audit(null, ctx.user, 'telegram_monthly_send', 'telegram', null, { month });
+  return { ok: true, month };
+});
+
 /** Every table except sign-in sessions; passwords and the bot token are left out. */
 async function backupData() {
   const tables = await query<{ name: string }>(
@@ -2451,7 +2552,7 @@ route('PUT', '/telegram/templates', 'messages.manage', async (ctx) => {
   if (typeof ctx.body?.on === 'boolean') change.on = ctx.body.on;
   const chats = ctx.body?.chats;
   if (chats && typeof chats === 'object') {
-    if (key === 'dailyReport') throw new HttpError(400, 'Kechki hisobot faqat sizga keladi');
+    if (OWNER_ONLY_TEMPLATES.includes(key)) throw new HttpError(400, `${TEMPLATE_BY_KEY[key].title} faqat sizga keladi`);
     change.chats = {};
     if (typeof chats.personal === 'boolean') change.chats.personal = chats.personal;
     if (typeof chats.group === 'boolean') change.chats.group = chats.group;
@@ -2869,7 +2970,8 @@ async function dailyReportDue() {
   if (process.env.DAILY_REPORT_ON_REQUEST === 'off' || Date.now() - lastReportCheck < 60_000) return;
   lastReportCheck = Date.now();
   if (!(await getTelegram())?.chatId) return;
-  await deliverDailyReport();
+  await deliverDailyReport().catch((error) => console.error('Evening report failed', error));
+  await deliverMonthlyReport();
 }
 
 // When the evening report comes: the owner picks the time (Tashkent), between REPORT_TIME_MIN and REPORT_TIME_MAX.
@@ -2893,5 +2995,6 @@ route('GET', '/cron/daily', 'public', async (ctx) => {
   const secret = process.env.CRON_SECRET;
   if (secret && ctx.headers.authorization !== `Bearer ${secret}`) return { status: 401, body: { error: 'Ruxsat yoʻq' } };
   await deliverDue(true).catch((error) => console.error('Broadcast delivery failed', error));
-  return deliverDailyReport();
+  const monthly = await deliverMonthlyReport().catch((error) => { console.error('Monthly report failed', error); return { sent: false, reason: 'error' }; });
+  return { ...(await deliverDailyReport()), monthly };
 });

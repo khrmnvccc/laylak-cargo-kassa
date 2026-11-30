@@ -1,15 +1,15 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { BarChart3, Bell, BellOff, Check, FileSpreadsheet, Image as ImageIcon, LogIn, LogOut, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
+import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, Image as ImageIcon, LogIn, LogOut, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApi } from '../lib/live';
 import {
-  MAX_TEMPLATE_LENGTH, STAFF_TEMPLATES, pushTargets, TEMPLATES, TEMPLATE_BY_KEY, TEMPLATE_GROUPS, renderTemplate, sampleValues,
+  MAX_TEMPLATE_LENGTH, OWNER_ONLY_TEMPLATES, STAFF_TEMPLATES, pushTargets, TEMPLATES, TEMPLATE_BY_KEY, TEMPLATE_GROUPS, renderTemplate, sampleValues,
   type TemplateChats, type TemplateKey, type TemplateSettings,
 } from '../lib/tgTemplates';
 import { Alert, Button, Card, ErrorState, useToast } from './ui';
 
 const ICONS: Record<TemplateKey, typeof Wallet> = {
-  payment: Wallet, paymentVoid: Undo2, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3,
+  payment: Wallet, paymentVoid: Undo2, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange,
 };
 const LOG_TITLES: Record<string, string> = { ...Object.fromEntries(TEMPLATES.map((t) => [t.key, t.title])), test: 'Sinov xabari', other: 'Xabar' };
 
@@ -104,9 +104,10 @@ export default function TelegramTemplates({ group, personalName, people }: { gro
   const changed = text !== current;
   const custom = Boolean(settings.texts[key]);
   const isOn = (k: TemplateKey) => !settings.off.includes(k);
-  // Where each message goes. The evening report (with the files and the backup) only ever goes to the owner.
-  const toMe = (k: TemplateKey) => k === 'dailyReport' || settings.chats?.[k]?.personal !== false;
-  const toGroup = (k: TemplateKey) => k !== 'dailyReport' && (settings.chats?.[k]?.group ?? (k === 'payment' ? group.payments : group.cancels));
+  // Where each message goes. The reports (the evening one with the files and the backup) only ever go to the owner.
+  const ownerOnly = (k: TemplateKey) => OWNER_ONLY_TEMPLATES.includes(k);
+  const toMe = (k: TemplateKey) => ownerOnly(k) || settings.chats?.[k]?.personal !== false;
+  const toGroup = (k: TemplateKey) => !ownerOnly(k) && (settings.chats?.[k]?.group ?? (k === 'payment' ? group.payments : group.cancels));
   const onCount = TEMPLATES.filter((t) => isOn(t.key)).length;
   const preview = useMemo(() => renderTemplate(text, sampleValues(key)), [text, key]);
 
@@ -286,10 +287,10 @@ export default function TelegramTemplates({ group, personalName, people }: { gro
                   <SectionLabel>QAYERGA BORADI</SectionLabel>
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <ChatPill on={toMe(key)} icon={<User className="size-4" />} label="Sizning akkauntingiz" sub={personalName ?? 'Shaxsiy chat ulanmagan'}
-                      disabled={busy === 'chat-personal'} onClick={key === 'dailyReport' ? undefined : () => route(key, 'personal', !toMe(key))} />
+                      disabled={busy === 'chat-personal'} onClick={ownerOnly(key) ? undefined : () => route(key, 'personal', !toMe(key))} />
                     <ChatPill on={toGroup(key) && group.linked} icon={<Users className="size-4" />} label="Guruh"
-                      sub={key === 'dailyReport' ? 'Hisobot va fayllar guruhga bormaydi' : group.linked ? group.name ?? 'Guruh' : 'Guruh ulanmagan'}
-                      disabled={busy === 'chat-group' || !group.linked} onClick={key === 'dailyReport' || !group.linked ? undefined : () => route(key, 'group', !toGroup(key))} />
+                      sub={ownerOnly(key) ? (def.files ? 'Hisobot va fayllar guruhga bormaydi' : 'Hisobot guruhga bormaydi') : group.linked ? group.name ?? 'Guruh' : 'Guruh ulanmagan'}
+                      disabled={busy === 'chat-group' || !group.linked} onClick={ownerOnly(key) || !group.linked ? undefined : () => route(key, 'group', !toGroup(key))} />
                   </div>
                   {STAFF_TEMPLATES.includes(key) && (
                     <div className="mt-3">
@@ -311,7 +312,7 @@ export default function TelegramTemplates({ group, personalName, people }: { gro
                       )}
                     </div>
                   )}
-                  {key !== 'dailyReport' && (
+                  {!ownerOnly(key) && (
                     <div className="mt-4">
                       <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink-2"><Bell className="size-3.5" />Sayt bildirishnomasi (telefon tepasida)</div>
                       {!pushPeople.data ? <div className="skeleton h-8 w-2/3" /> : (
