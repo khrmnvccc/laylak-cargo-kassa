@@ -29,7 +29,7 @@ export interface TelegramConfig {
 }
 
 /** Which kind of message is being sent, so the group can be told to skip one. */
-export type MessageKind = 'payments' | 'cancels';
+export type MessageKind = 'payments' | 'cancels' | 'reports';
 
 /** The last message Telegram refused, kept apart from the settings so writing it never races a settings change. */
 export interface TelegramError { chat: 'personal' | 'group'; message: string; at: string }
@@ -179,6 +179,38 @@ export async function notify(text: string | null, template: TemplateKey) {
     .catch((error) => console.error('Telegram notify failed', error));
 }
 
+/** Telegram takes at most 4096 characters a message: a long text is cut at line ends into a few messages. */
+export function splitMessage(text: string, max = 3900): string[] {
+  const parts: string[] = [];
+  let current = '';
+  for (const line of text.split('\n')) {
+    const next = current ? `${current}\n${line}` : line;
+    if (next.length > max && current) {
+      parts.push(current);
+      current = line.slice(0, max);
+    } else {
+      current = next.slice(0, max);
+    }
+  }
+  if (current.trim()) parts.push(current);
+  return parts;
+}
+
+/**
+ * A report (the monthly one) to wherever the owner sends it on the Xabarlar page: their chat, the group, staff,
+ * and as a site notification. Fails when nobody got it, so "Hozir yuborish" can say why.
+ */
+export async function sendReport(text: string, template: TemplateKey): Promise<boolean> {
+  const config = await getTelegram();
+  if (!config?.chatId) throw new HttpError(400, 'Telegram ulanmagan');
+  await pushTemplate(template, text);
+  return everyChat(config, 'reports', { template, text }, async (chatId, topic) => {
+    for (const part of splitMessage(text)) {
+      await tg(config.token, 'sendMessage', { chat_id: chatId, ...topic, text: part, parse_mode: 'HTML', disable_web_page_preview: true }, 15_000);
+    }
+  });
+}
+
 /**
  * Runs `send` for the owner's chat and the group, each unless it is paused; resolves when at least one got it.
  * Returns false when both are paused, so nothing was sent.
@@ -188,10 +220,11 @@ async function everyChat(config: TelegramConfig, kind: MessageKind, log: { templ
   // and to staff members who linked their own Telegram, if the owner picked them for it.
   const settings = await getTemplateSettings().catch((): TemplateSettings => ({ texts: {}, off: [] }));
   const where = settings.chats?.[log.template as TemplateKey];
-  const groupWants = where?.group ?? (kind === 'payments' ? config.groupPayments !== false : config.groupCancels !== false);
+  // Reports reach the group only when the owner picks it, and the owner's own pause never stops them.
+  const groupWants = where?.group ?? (kind === 'reports' ? false : kind === 'payments' ? config.groupPayments !== false : config.groupCancels !== false);
   const personalWants = where?.personal !== false;
   const targets: Array<{ chatId: number; which: 'personal' | 'group' | 'staff'; name?: string }> = [];
-  if (config.chatId && !config.personalPaused && personalWants) targets.push({ chatId: config.chatId, which: 'personal' });
+  if (config.chatId && (kind === 'reports' || !config.personalPaused) && personalWants) targets.push({ chatId: config.chatId, which: 'personal' });
   if (config.groupId && !config.groupPaused && groupWants) targets.push({ chatId: config.groupId, which: 'group' });
   if (where?.staff?.length && STAFF_TEMPLATES.includes(log.template as TemplateKey)) {
     const people = await query<{ chat_id: string; full_name: string }>(

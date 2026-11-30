@@ -22,6 +22,7 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
               <th className={th}>{showDate ? 'Sana va vaqt' : 'Vaqt'}</th>
               <th className={th}>Mijoz</th>
               <th className={th}>Turi</th>
+              <th className={cx(th, 'text-right')}>Reys</th>
               <th className={cx(th, 'text-right')}>Summa</th>
               <th className={th}>Kiritgan</th>
               {!compact && <th className={th}>Izoh</th>}
@@ -37,6 +38,7 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
                   {p.client_name && <div className="max-w-[180px] truncate text-xs text-ink-3">{p.client_name}</div>}
                 </td>
                 <td className={td}><MethodBadge method={p.method} /></td>
+                <td className={cx(td, 'text-right text-ink-2 num')}>{p.trips ? p.trips : '—'}</td>
                 <td className={cx(td, 'text-right font-semibold num', p.voided_at && 'line-through')}>{money(p.amount)}</td>
                 <td className={td}>
                   <div className="flex items-center gap-2">
@@ -67,7 +69,7 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
                   <span className="shrink-0 text-sm font-medium text-ink num">{p.client_code}</span>
                   {p.client_name && <span className="truncate text-xs text-ink-3">{p.client_name}</span>}
                 </div>
-                <div className="mt-0.5 truncate text-xs text-ink-3">{relativeDay(p.paid_at)} · {p.created_by_name}</div>
+                <div className="mt-0.5 truncate text-xs text-ink-3">{relativeDay(p.paid_at)} · {p.created_by_name}{p.trips ? <> · <span className="font-medium text-ink-2">{p.trips} reys</span></> : null}</div>
               </div>
               <div className="shrink-0 text-right">
                 <div className={cx('text-sm font-semibold text-ink num', p.voided_at && 'line-through')}>{money(p.amount)}</div>
@@ -115,6 +117,7 @@ function PaymentDetail({ payment, onClose }: { payment: Payment | null; onClose:
     ['Mijoz ID', <a key="c" href={href('clients', { id: payment.client_code })} className="font-medium underline-offset-2 hover:underline num">{payment.client_code}</a>],
     ['Mijoz ismi', payment.client_name || '—'],
     ['Toʻlov turi', <MethodBadge key="m" method={payment.method} />],
+    ['Reyslar soni', payment.trips ? `${payment.trips} ta` : '—'],
     ['Sana va vaqt', dateTime(payment.paid_at)],
     ['Kiritgan ishchi', payment.created_by_name],
     ['Izoh', payment.note || '—'],

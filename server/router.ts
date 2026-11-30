@@ -21,7 +21,7 @@ import {
   forgetSessions,
 } from './auth.js';
 import { PERMISSIONS, WORKER_DEFAULT, isPerm, kassaSources, permsOf, upgrade, type Perm } from './perms.js';
-import { ChatMoved, recentUpdates, keepUpdate, getTelegram, logSend, getTelegramErrors, messageText, notify, pushTemplate, saveTemplate, getTemplateSettings, setTelegramError, photoFromDataUrl, reportPhotos, reportText, saveTelegram, sendDocument, sendMessage, tg } from './telegram.js';
+import { ChatMoved, recentUpdates, keepUpdate, getTelegram, logSend, getTelegramErrors, messageText, notify, pushTemplate, saveTemplate, getTemplateSettings, setTelegramError, photoFromDataUrl, reportPhotos, reportText, saveTelegram, sendDocument, sendMessage, sendReport, tg } from './telegram.js';
 import { receiptKey } from './receipts.js';
 import { COLUMNS as BROADCAST_COLUMNS, claim as claimBroadcast, deliver as deliverBroadcast, deliverDue, parseBroadcast, recipients as broadcastRecipients, sendOne as sendBroadcastTo } from './broadcast.js';
 import { background } from './background.js';
@@ -1102,7 +1102,8 @@ route('GET', '/payments', 'user', async (ctx) => {
               COALESCE(SUM(p.amount) FILTER (WHERE p.voided_at IS NULL AND p.method = 'cash'), 0)::bigint AS cash,
               COALESCE(SUM(p.amount) FILTER (WHERE p.voided_at IS NULL AND p.method = 'card'), 0)::bigint AS card,
               COALESCE(SUM(p.amount) FILTER (WHERE p.voided_at IS NULL AND p.method = 'yandex'), 0)::bigint AS yandex,
-              COALESCE(SUM(p.amount) FILTER (WHERE p.voided_at IS NULL AND p.method = 'pochta'), 0)::bigint AS pochta
+              COALESCE(SUM(p.amount) FILTER (WHERE p.voided_at IS NULL AND p.method = 'pochta'), 0)::bigint AS pochta,
+              COALESCE(SUM(p.trips) FILTER (WHERE p.voided_at IS NULL), 0)::bigint AS trips
          FROM payments p LEFT JOIN clients c ON c.code = p.client_code WHERE ${whereSql}`,
       params,
     ),
@@ -2301,10 +2302,11 @@ async function monthlyReportText(month: string): Promise<string | null> {
   const branches = await allBranches();
   const [totals, expenses, byBranch, balance] = await Promise.all([
     totalsFor(from, to, branches.map((b) => b.id)),
-    query<{ source: string; category: string; total: string }>(
-      `SELECT source, category, SUM(amount)::bigint AS total FROM expenses
+    // Same note in the same category counts once, so "Suvga" ten times is one line with its sum.
+    query<{ source: string; category: string; note: string; total: string; n: number }>(
+      `SELECT source, category, COALESCE(NULLIF(BTRIM(note), ''), '') AS note, SUM(amount)::bigint AS total, COUNT(*)::int AS n FROM expenses
         WHERE voided_at IS NULL AND spent_at >= ${start} AND spent_at < ${end}
-        GROUP BY source, category ORDER BY SUM(amount) DESC`, [from, to]),
+        GROUP BY source, category, COALESCE(NULLIF(BTRIM(note), ''), '') ORDER BY SUM(amount) DESC`, [from, to]),
     branches.length > 1
       ? query<{ branch_id: number; total: string }>(
         `SELECT p.branch_id::int AS branch_id, SUM(p.amount)::bigint AS total FROM payments p
@@ -2314,8 +2316,25 @@ async function monthlyReportText(month: string): Promise<string | null> {
              FROM (${LEDGER_SQL}) l WHERE at < ($1::date + 1)::timestamp AT TIME ZONE '${TZ}' GROUP BY source`, [to]),
   ]);
   const sumOf = (source: string) => expenses.filter((e) => e.source === source).reduce((n, e) => n + Number(e.total), 0);
-  const listOf = (source: string) => expenses.filter((e) => e.source === source)
-    .map((e) => `   ${EXPENSE_LABELS[e.category] ?? e.category}: ${som(e.total)}`).join('\n');
+  // Each category with its sum, and under it what was written in the notes (so "Boshqa" or an advance says what and to whom).
+  const listOf = (source: string) => {
+    const rows = expenses.filter((e) => e.source === source);
+    const categories = [...new Set(rows.map((e) => e.category))]
+      .map((c) => ({ c, items: rows.filter((e) => e.category === c), total: rows.filter((e) => e.category === c).reduce((n, e) => n + Number(e.total), 0) }))
+      .sort((a, b) => b.total - a.total);
+    return categories.map(({ c, items, total }) => {
+      const lines = [`   ${EXPENSE_LABELS[c] ?? c}: ${som(total)}`];
+      if (items.some((e) => e.note)) {
+        const MAX = 25;
+        for (const e of items.slice(0, MAX)) {
+          const note = e.note ? (e.note.length > 70 ? `${e.note.slice(0, 69)}…` : e.note).replace(/\s+/g, ' ') : 'izohsiz';
+          lines.push(`      · ${note}${e.n > 1 ? ` (${e.n} marta)` : ''}: ${som(e.total)}`);
+        }
+        if (items.length > MAX) lines.push(`      · yana ${items.length - MAX} xil: ${som(items.slice(MAX).reduce((n, e) => n + Number(e.total), 0))}`);
+      }
+      return lines.join('\n');
+    }).join('\n');
+  };
   const cash = sumOf('cash');
   const card = sumOf('card');
   const bal = Object.fromEntries(balance.map((b: any) => [b.source, b.closing]));
@@ -2334,13 +2353,15 @@ async function monthlyReportText(month: string): Promise<string | null> {
   });
 }
 
-/** Sends one month's summary to the owner. False when the owner switched the message off. */
-async function sendMonthlyReport(month: string): Promise<boolean> {
+/**
+ * Sends one month's summary to wherever the owner set it to go (their chat, the group, staff).
+ * 'off' when the owner switched the message off, 'nobody' when no chat is picked for it.
+ */
+async function sendMonthlyReport(month: string): Promise<'sent' | 'off' | 'nobody'> {
   if (!(await getTelegram())?.chatId) throw new HttpError(400, 'Telegram ulanmagan');
   const text = await monthlyReportText(month);
-  if (!text) return false;
-  await sendMessage(text, undefined, 'monthlyReport');
-  return true;
+  if (!text) return 'off';
+  return (await sendReport(text, 'monthlyReport')) ? 'sent' : 'nobody';
 }
 
 // The monthly report comes by itself on the last day of every month at this time (Tashkent).
@@ -2364,8 +2385,8 @@ async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string 
   monthlySentFor = month;
   if (!claimed.length) return { sent: false, reason: 'already-sent' };
   try {
-    const sent = await sendMonthlyReport(month);
-    return sent ? { sent: true } : { sent: false, reason: 'off' };
+    const result = await sendMonthlyReport(month);
+    return result === 'sent' ? { sent: true } : { sent: false, reason: result };
   } catch (error) {
     monthlySentFor = null;
     await query(`DELETE FROM app_meta WHERE key = 'monthly_report'`);
@@ -2380,7 +2401,9 @@ route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
   const today = todayTashkent();
   const month = String(ctx.body?.month ?? today.slice(0, 7)).trim();
   if (!MONTH_RE.test(month) || month > today.slice(0, 7)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
-  if (!(await sendMonthlyReport(month))) throw new HttpError(400, 'Oylik hisobot oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
+  const result = await sendMonthlyReport(month);
+  if (result === 'off') throw new HttpError(400, 'Oylik hisobot oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
+  if (result === 'nobody') throw new HttpError(400, 'Oylik hisobot hech kimga belgilanmagan. Pastda “Qayerga boradi” ni tanlang');
   await audit(null, ctx.user, 'telegram_monthly_send', 'telegram', null, { month });
   return { ok: true, month };
 });

@@ -107,7 +107,7 @@ export default function TelegramTemplates({ group, personalName, people }: { gro
   // Where each message goes. The reports (the evening one with the files and the backup) only ever go to the owner.
   const ownerOnly = (k: TemplateKey) => OWNER_ONLY_TEMPLATES.includes(k);
   const toMe = (k: TemplateKey) => ownerOnly(k) || settings.chats?.[k]?.personal !== false;
-  const toGroup = (k: TemplateKey) => !ownerOnly(k) && (settings.chats?.[k]?.group ?? (k === 'payment' ? group.payments : group.cancels));
+  const toGroup = (k: TemplateKey) => !ownerOnly(k) && (settings.chats?.[k]?.group ?? (k === 'monthlyReport' ? false : k === 'payment' ? group.payments : group.cancels));
   const onCount = TEMPLATES.filter((t) => isOn(t.key)).length;
   const preview = useMemo(() => renderTemplate(text, sampleValues(key)), [text, key]);
 

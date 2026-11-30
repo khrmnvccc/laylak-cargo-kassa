@@ -111,13 +111,14 @@ export default function Operations({ params }: { params: URLSearchParams }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-px border-b border-line bg-line lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px border-b border-line bg-line lg:grid-cols-5">
           {[
-            ['Operatsiyalar', data ? String(data.count) : '—'],
-            ['Jami', data ? money(data.total) : '—'],
-            ['Naqd', data ? money(data.cash) : '—'],
-          ].map(([k, v]) => (
-            <div key={k} className="bg-surface px-4 py-3">
+            ['Operatsiyalar', data ? String(data.count) : '—', ''],
+            ['Reyslar', data ? `${Number(data.trips ?? 0)} ta` : '—', ''],
+            ['Jami', data ? money(data.total) : '—', 'max-lg:col-span-2'],
+            ['Naqd', data ? money(data.cash) : '—', ''],
+          ].map(([k, v, span]) => (
+            <div key={k} className={cx('bg-surface px-4 py-3', span)}>
               <div className="text-xs text-ink-3">{k}</div>
               <div className="mt-0.5 text-sm font-semibold text-ink num">{v}</div>
             </div>

@@ -104,7 +104,7 @@ export const TEMPLATES: TemplateDef[] = [
     text: '📊 *Laylak Cargo · {{sana}}*\n\n💰 Jami: *{{jami}}* ({{soni}} ta toʻlov, {{mijozlar}} mijoz)\n{{turlar}}\n💸 Rasxod: {{rasxod}}\n⚠️ Bekor qilingan: {{bekor}}\n🏦 Kun oxiridagi qoldiq: naqd {{qoldiq_naqd}}, karta {{qoldiq_karta}}',
   },
   {
-    key: 'monthlyReport', group: 'hisobot', title: 'Oylik hisobot', hint: 'Har oyning oxirgi kuni 18:00 da, faqat sizga',
+    key: 'monthlyReport', group: 'hisobot', groupChat: true, title: 'Oylik hisobot', hint: 'Har oyning oxirgi kuni 18:00 da',
     vars: [
       { name: 'oy', label: 'Oy', sample: 'Noyabr 2026' },
       { name: 'davr', label: 'Kunlar', sample: '1–30 noyabr' },
@@ -114,9 +114,9 @@ export const TEMPLATES: TemplateDef[] = [
       { name: 'filiallar', label: 'Filiallar boʻyicha', sample: '' },
       { name: 'rasxod', label: 'Jami rasxod', sample: '9 209 400 soʻm' },
       { name: 'rasxod_naqd', label: 'Naqd rasxod', sample: '9 149 400 soʻm' },
-      { name: 'rasxod_naqd_royxat', label: 'Naqd rasxodlar roʻyxati', sample: '   Tovar xaridi: 1 660 000 soʻm\n   Oylik va avans: 7 285 400 soʻm\n   Paket va qadoq: 101 000 soʻm\n   Boshqa: 103 000 soʻm' },
+      { name: 'rasxod_naqd_royxat', label: 'Naqd rasxodlar roʻyxati', sample: '   Tovar xaridi: 1 660 000 soʻm\n   Oylik va avans: 7 285 400 soʻm\n      · Muxlisa opcha avans: 950 000 soʻm\n      · Asliddin oylik: 6 335 400 soʻm\n   Paket va qadoq: 101 000 soʻm\n   Boshqa: 103 000 soʻm\n      · Video registrator: 30 000 soʻm\n      · Suvga: 10 000 soʻm\n      · izohsiz: 63 000 soʻm' },
       { name: 'rasxod_karta', label: 'Karta rasxod', sample: '60 000 soʻm' },
-      { name: 'rasxod_karta_royxat', label: 'Karta rasxodlar roʻyxati', sample: '   Oylik va avans: 60 000 soʻm' },
+      { name: 'rasxod_karta_royxat', label: 'Karta rasxodlar roʻyxati', sample: '   Oylik va avans: 60 000 soʻm\n      · Menga (yandex): 60 000 soʻm' },
       { name: 'farq', label: 'Tushum − rasxod', sample: '72 434 040 soʻm' },
       { name: 'qoldiq_naqd', label: 'Qoldiq (naqd)', sample: '370 000 soʻm' },
       { name: 'qoldiq_karta', label: 'Qoldiq (karta)', sample: '18 040 400 soʻm' },
@@ -144,10 +144,10 @@ export function pushTargets(chats: TemplateChats | undefined, staffAllowed: bool
 }
 
 /** Messages a staff member may be given; the evening report carries the backup, so it stays with the owner. */
-export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'paymentVoid', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut'];
+export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'paymentVoid', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport'];
 
-/** Reports carry the kassa's totals (the evening one also the files and the backup), so they only ever go to the owner. */
-export const OWNER_ONLY_TEMPLATES: TemplateKey[] = ['dailyReport', 'monthlyReport'];
+/** The evening report carries the Excel files and the backup, so it only ever goes to the owner. */
+export const OWNER_ONLY_TEMPLATES: TemplateKey[] = ['dailyReport'];
 
 /** What the owner changed: their own texts, the messages they switched off, and where each one goes. */
 export interface TemplateSettings { texts: Partial<Record<TemplateKey, string>>; off: TemplateKey[]; chats?: Partial<Record<TemplateKey, TemplateChats>> }
