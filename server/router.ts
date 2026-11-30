@@ -2292,7 +2292,27 @@ const lastDayOf = (month: string) => { const d = new Date(`${month}-01T00:00:00Z
 const monthLabel = (month: string) => { const name = MONTHS[Number(month.slice(5, 7)) - 1]; return `${name[0].toUpperCase()}${name.slice(1)} ${month.slice(0, 4)}`; };
 
 const money = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-const NO_NOTES = new Set(['tovar', 'tovar_olib_kelish']);
+// Categories whose notes the monthly report leaves out; the owner changes it on Xabarlar → Oylik hisobot.
+const DEFAULT_HIDDEN_NOTES = ['tovar', 'tovar_olib_kelish'];
+async function hiddenNotes(): Promise<string[]> {
+  const rows = await query(`SELECT value FROM app_meta WHERE key = 'monthly_report_notes'`);
+  const hidden = (rows[0]?.value as { hidden?: unknown } | undefined)?.hidden;
+  return Array.isArray(hidden) ? hidden.filter((c): c is string => typeof c === 'string' && c in EXPENSE_LABELS) : DEFAULT_HIDDEN_NOTES;
+}
+
+route('GET', '/telegram/monthly-notes', 'messages.manage', async () => ({ hidden: await hiddenNotes() }));
+
+route('PUT', '/telegram/monthly-notes', 'messages.manage', async (ctx) => {
+  if (!Array.isArray(ctx.body?.hidden)) throw new HttpError(400, 'Roʻyxat notoʻgʻri');
+  const hidden = [...new Set<string>(ctx.body.hidden.filter((c: unknown): c is string => typeof c === 'string' && c in EXPENSE_LABELS))];
+  await query(
+    `INSERT INTO app_meta (key, value) VALUES ('monthly_report_notes', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify({ hidden })],
+  );
+  await audit(null, ctx.user, 'monthly_notes_set', 'telegram', null, { hidden });
+  return { hidden };
+});
 const letters = (s: string) => s.toLowerCase().replace(/[^a-zа-яё]/gi, '');
 
 /**
@@ -2321,6 +2341,7 @@ async function monthlyReportText(month: string): Promise<string | null> {
   const start = `($1::date)::timestamp AT TIME ZONE '${TZ}'`;
   const end = `($2::date + 1)::timestamp AT TIME ZONE '${TZ}'`;
   const branches = await allBranches();
+  const noNotes = await hiddenNotes();
   const [totals, expenses, byBranch, balance] = await Promise.all([
     totalsFor(from, to, branches.map((b) => b.id)),
     query<{ source: string; category: string; note: string | null; total: string }>(
@@ -2344,10 +2365,10 @@ async function monthlyReportText(month: string): Promise<string | null> {
       .sort((a, b) => b.total - a.total);
     return categories.map(({ c, items, total }) => {
       const label = EXPENSE_LABELS[c] ?? c;
-      const lines = [`• ${label}${items.length > 1 ? ` (${items.length} marta)` : ''} — ${som(total)}`];
+      const lines = [`• ${label} — ${som(total)}`];
       const notes = new Map<string, { text: string; total: number; n: number }>();
-      // Goods bought and brought in: their notes are only trip dates, so the count and the sum say it all.
-      for (const e of NO_NOTES.has(c) ? [] : items) {
+      // The owner picks on Xabarlar which categories list their notes (goods are off at first: their notes are only trip dates).
+      for (const e of noNotes.includes(c) ? [] : items) {
         const text = expenseNote(e.note, Number(e.total), label);
         if (!text) continue;
         const key = text.toLowerCase();
@@ -2358,7 +2379,7 @@ async function monthlyReportText(month: string): Promise<string | null> {
       }
       const list = [...notes.values()].sort((a, b) => b.total - a.total);
       const MAX = 20;
-      for (const x of list.slice(0, MAX)) lines.push(`     ◦ ${x.text}${x.n > 1 ? ` (${x.n} marta)` : ''} — ${money(x.total)}`);
+      for (const x of list.slice(0, MAX)) lines.push(`     ◦ ${x.text} — ${money(x.total)}`);
       if (list.length > MAX) lines.push(`     ◦ yana ${list.length - MAX} ta izoh — ${money(list.slice(MAX).reduce((n, x) => n + x.total, 0))}`);
       return lines.join('\n');
     }).join('\n');

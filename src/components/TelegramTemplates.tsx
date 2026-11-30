@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, Image as ImageIcon, LogIn, LogOut, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
 import { api } from '../lib/api';
+import { EXPENSE_CATEGORIES } from '../lib/expenses';
 import { useApi } from '../lib/live';
 import {
   MAX_TEMPLATE_LENGTH, OWNER_ONLY_TEMPLATES, STAFF_TEMPLATES, pushTargets, TEMPLATES, TEMPLATE_BY_KEY, TEMPLATE_GROUPS, renderTemplate, sampleValues,
@@ -16,6 +17,50 @@ const LOG_TITLES: Record<string, string> = { ...Object.fromEntries(TEMPLATES.map
 interface LogItem { id: number; at: string; template: string; chat: string; ok: boolean; text: string; error: string | null }
 
 const time = (iso: string) => new Date(iso).toLocaleString('uz-UZ', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+/** Monthly report: for each expense category, whether its notes are listed under it in the message. */
+function MonthlyNotes() {
+  const toast = useToast();
+  const { data, error } = useApi<{ hidden: string[] }>('/telegram/monthly-notes');
+  const [hidden, setHidden] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const now = hidden ?? data?.hidden ?? null;
+  const flip = async (category: string, show: boolean) => {
+    if (!now) return;
+    const next = show ? now.filter((c) => c !== category) : [...now, category];
+    setBusy(category);
+    try {
+      const saved = await api<{ hidden: string[] }>('/telegram/monthly-notes', { method: 'PUT', body: { hidden: next } });
+      setHidden(saved.hidden);
+    } catch (e) {
+      toast({ tone: 'error', title: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="mb-5">
+      <SectionLabel>IZOHLAR</SectionLabel>
+      <p className="mb-2 text-xs text-ink-3">Yoqilgan turkumlarda rasxodga yozilgan izohlar summasi bilan turkum ostida chiqadi. Oʻchirilganlarda faqat jami summa chiqadi.</p>
+      {error ? <Alert>{error}</Alert> : !now ? <div className="skeleton h-24" /> : (
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {EXPENSE_CATEGORIES.map((c) => {
+            const on = !now.includes(c.value);
+            return (
+              <label key={c.value} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink">
+                <span className="min-w-0 truncate">{c.label}</span>
+                <span className="flex shrink-0 items-center gap-2 text-xs text-ink-3">
+                  {on ? 'Izoh chiqadi' : 'Izohsiz'}
+                  <Toggle on={on} label={`${c.label} izohlari`} disabled={busy === c.value} onChange={(v) => flip(c.value, v)} />
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** A small on/off switch. */
 export function Toggle({ on, onChange, disabled, label }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean; label: string }) {
@@ -335,6 +380,8 @@ export default function TelegramTemplates({ group, personalName, people }: { gro
                   )}
                   {isOn(key) && !toMe(key) && !(toGroup(key) && group.linked) && staffCount(key) === 0 && <p className="mt-2 text-xs text-warn">Hech qaysi chat tanlanmagan: bu xabar hech kimga bormaydi.</p>}
                 </div>
+
+                {key === 'monthlyReport' && <MonthlyNotes />}
 
                 <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_330px]">
                   <div className="min-w-0">
