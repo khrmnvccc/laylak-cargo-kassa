@@ -540,7 +540,12 @@ END;
 $$ LANGUAGE plpgsql;
 `;
 
-const SCHEMA_VERSION = 22;
+// v23: the order numbers (Buyurtma №) typed with a payment, one for each trip.
+const SCHEMA_V23_SQL = `
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS order_nos TEXT[];
+`;
+
+const SCHEMA_VERSION = 23;
 
 export function ensureSchema(): Promise<void> {
   if (!globalForPool.__kassaSchema) {
@@ -590,6 +595,7 @@ async function migrate() {
       if (current < 20) await client.query(SCHEMA_V20_SQL);
       if (current < 21) await client.query(SCHEMA_V21_SQL);
       if (current < 22) await client.query(SCHEMA_V22_SQL);
+      if (current < 23) await client.query(SCHEMA_V23_SQL);
       await client.query(
         `INSERT INTO app_meta (key, value) VALUES ('schema_version', $1::jsonb)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,

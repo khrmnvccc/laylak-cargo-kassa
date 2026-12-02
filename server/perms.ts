@@ -5,6 +5,7 @@ export const PERMISSIONS = [
   'payments.backdate', // enter a payment with an earlier date and time
   'payments.void', // edit or cancel a payment
   'payments.import', // upload payment reports (CSV)
+  'entry.orders', // switch the "order numbers required on a payment" setting on or off
   'orders.manage', // Buyurtmalar: stickers, scanning, handing goods out, order lists
   'orders.delete', // delete stickers / orders
   'reports.view', // Dashboard, Operatsiyalar, daily / weekly / monthly reports and everyone's payments
@@ -26,7 +27,7 @@ export type Perm = (typeof PERMISSIONS)[number];
 export const WORKER_DEFAULT: Perm[] = ['payments.create', 'reports.view', 'orders.manage', 'clients.view'];
 
 /** Rights an admin does not get by default: only the owner hands them out. */
-export const OWNER_GRANTED: Perm[] = ['messages.manage'];
+export const OWNER_GRANTED: Perm[] = ['messages.manage', 'entry.orders'];
 export const ADMIN_DEFAULT: Perm[] = PERMISSIONS.filter((p) => !OWNER_GRANTED.includes(p));
 
 export const isPerm = (p: unknown): p is Perm => (PERMISSIONS as readonly unknown[]).includes(p);

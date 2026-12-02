@@ -13,7 +13,7 @@ import { dateTime, groupDigits, methodColor, money } from '../lib/format';
 import { useTheme, type ThemePref } from '../lib/theme';
 import type { User } from '../lib/types';
 import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, Input, Modal, PageHeader, Segmented, SkeletonRows, cx, useToast } from '../components/ui';
-import { isBoss, roleLabel } from '../lib/perms';
+import { can, isBoss, roleLabel } from '../lib/perms';
 import { NAV } from '../components/Layout';
 import { Toggle } from '../components/TelegramTemplates';
 import { EXTRA_METHODS, METHOD_PLACES, cleanMethods, type ExtraMethod, type MethodPlace, type MethodRule, type MethodSettings } from '../lib/methodsConfig';
@@ -32,7 +32,7 @@ const ACTIONS: Record<string, string> = {
   staff_create: 'Xodim qoʻshdi', staff_update: 'Xodimni oʻzgartirdi', client_update: 'Mijozni oʻzgartirdi', password_change: 'Parolini oʻzgartirdi',
   client_import: 'Mijozlar roʻyxatini yukladi', expense_create: 'Rasxod yozdi', expense_void: 'Rasxodni bekor qildi', balance_adjust: 'Qoldiqni tuzatdi',
   telegram_set: 'Telegram botni kiritdi', telegram_connect: 'Telegramni uladi', telegram_remove: 'Telegramni uzdi', telegram_group: 'Telegram guruhini uladi', telegram_group_remove: 'Telegram guruhini uzdi', telegram_group_pause: 'Guruhga yuborishni toʻxtatdi', telegram_group_resume: 'Guruhga yuborishni qayta yoqdi', backup_download: 'Zaxirani yuklab oldi', payment_import: 'Toʻlovlarni Exceldan yukladi', expense_import: 'Kassa daftarini yukladi', attendance_edit: 'Davomatni tuzatdi', office_set: 'Ishxona joyini belgiladi', office_clear: 'Ishxona joyini olib tashladi', order_create: 'Stiker yaratdi', order_import: 'Buyurtmalar roʻyxatini yukladi', receipt_confirm: 'Chekdan toʻlov kiritdi', telegram_template_on: 'Telegram xabarini yoqdi', telegram_template_off: 'Telegram xabarini oʻchirdi', telegram_template: 'Telegram xabar matnini oʻzgartirdi', telegram_group_kinds: 'Guruhga boradigan xabarlarni tanladi', telegram_template_chats: 'Xabar qayerga borishini oʻzgartirdi', pages_set: 'Oynalar sozlamasini oʻzgartirdi', telegram_person_link: 'Oʻz Telegramini uladi', telegram_person_unlink: 'Telegramni uzdi', telegram_personal_pause: 'Shaxsiy chatga yuborishni toʻxtatdi', telegram_personal_resume: 'Shaxsiy chatga yuborishni qayta yoqdi', data_reset: 'Barcha maʼlumotlarni tozaladi', delivery_bot_on: 'Yetkazish botini yoqdi', delivery_bot_off: 'Yetkazish botini oʻchirdi', delivery_trip: 'Yetkazish reysi tuzdi', delivery_trip_delete: 'Yetkazish reysini oʻchirdi',
-  brand_set: 'Sayt nomi va dizaynini oʻzgartirdi', methods_set: 'Yandex va Pochta sozlamasini oʻzgartirdi', entry_set: 'Toʻlov rasmi sozlamasini oʻzgartirdi', branch_create: 'Yangi filial ochdi', branch_rename: 'Filial nomini oʻzgartirdi',
+  brand_set: 'Sayt nomi va dizaynini oʻzgartirdi', methods_set: 'Yandex va Pochta sozlamasini oʻzgartirdi', entry_set: 'Toʻlov kiritish sozlamasini oʻzgartirdi', branch_create: 'Yangi filial ochdi', branch_rename: 'Filial nomini oʻzgartirdi',
   order_issue: 'Tovarni berdi', order_unissue: 'Tovarni omborga qaytardi', order_delete: 'Stikerni oʻchirdi', order_prepaid: 'Buyurtmani oldin toʻlangan deb belgiladi', order_unprepaid: 'Oldin toʻlangan belgisini olib tashladi',
 };
 
@@ -49,7 +49,7 @@ export default function Settings() {
         {user.role !== 'owner' && <MyTelegram />}
         {isBoss(user) && <SystemInfo />}
         {user.role === 'owner' && <BrandCard />}
-        {user.role === 'owner' && <EntryCard />}
+        {(user.role === 'owner' || can(user, 'entry.orders')) && <EntryCard />}
         {user.role === 'owner' && <MethodsCard />}
         {user.role === 'owner' && <BranchesCard />}
         {user.role === 'owner' && <DeliverySetupCard />}
@@ -472,20 +472,25 @@ function BrandCard() {
   );
 }
 
-/** Owner only: whether a new payment must come with the picture of the client's orders. Saves on tap. */
+/**
+ * Payment-entry rules, saved on tap. The orders picture: owner only. The order numbers (Buyurtma №):
+ * the owner, and whoever the owner gave the "entry.orders" right on the Ishchilar page.
+ */
 function EntryCard() {
+  const { user } = useAuth();
   const saved = useEntrySettings();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const owner = user.role === 'owner';
 
-  async function setRequired(on: boolean) {
+  async function change(next: Partial<EntrySettings>, done: string) {
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ entry: EntrySettings }>('/entry', { method: 'PUT', body: { entry: { ...saved, photoRequired: on } } });
+      const res = await api<{ entry: EntrySettings }>('/entry', { method: 'PUT', body: { entry: { ...saved, ...next } } });
       setEntry(res.entry);
-      toast({ tone: 'success', title: on ? 'Rasm endi majburiy' : 'Rasm endi ixtiyoriy' });
+      toast({ tone: 'success', title: done });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -493,23 +498,36 @@ function EntryCard() {
     }
   }
 
+  const rule = (title: string, on: boolean, text: string, label: string, onChange: (on: boolean) => void) => (
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-[15px] font-semibold tracking-tight text-ink">{title}</h3>
+          <Badge tone={on ? 'success' : 'neutral'}>{on ? 'Majburiy' : 'Ixtiyoriy'}</Badge>
+        </div>
+        <p className="mt-1 text-[13px] text-ink-3">{text}</p>
+      </div>
+      <div className={cx('shrink-0 pt-0.5', busy && 'pointer-events-none opacity-60')}>
+        <Toggle on={on} label={label} onChange={onChange} />
+      </div>
+    </div>
+  );
+
   return (
     <Card>
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[15px] font-semibold tracking-tight text-ink">Toʻlovda buyurtma rasmi</h3>
-            <Badge tone={saved.photoRequired ? 'success' : 'neutral'}>{saved.photoRequired ? 'Majburiy' : 'Ixtiyoriy'}</Badge>
-          </div>
-          <p className="mt-1 text-[13px] text-ink-3">
-            {saved.photoRequired
-              ? 'Rasmsiz toʻlov saqlanmaydi. Rasm adminga Telegram orqali boradi.'
-              : 'Rasmsiz ham saqlash mumkin. Rasm qoʻshilsa adminga Telegram orqali boradi, qoʻshilmasa faqat matn boradi.'}
-          </p>
-        </div>
-        <div className={cx('shrink-0 pt-0.5', busy && 'pointer-events-none opacity-60')}>
-          <Toggle on={saved.photoRequired} label="Buyurtma rasmi majburiy" onChange={(on) => void setRequired(on)} />
-        </div>
+      <div className="space-y-4">
+        {owner && rule('Toʻlovda buyurtma rasmi', saved.photoRequired,
+          saved.photoRequired
+            ? 'Rasmsiz toʻlov saqlanmaydi. Rasm adminga Telegram orqali boradi.'
+            : 'Rasmsiz ham saqlash mumkin. Rasm qoʻshilsa adminga Telegram orqali boradi, qoʻshilmasa faqat matn boradi.',
+          'Buyurtma rasmi majburiy', (on) => void change({ photoRequired: on }, on ? 'Rasm endi majburiy' : 'Rasm endi ixtiyoriy'))}
+        {owner && <div className="border-t border-line" />}
+        {rule('Toʻlovda buyurtma raqamlari', saved.orderNosRequired,
+          saved.orderNosRequired
+            ? 'Har bir reys uchun 6 xonali buyurtma raqami yoziladi: 5 ta reys boʻlsa 5 ta raqam. Hammasi yozilmasa toʻlov saqlanmaydi.'
+            : 'Buyurtma raqamlarini yozish ixtiyoriy. Yozilsa toʻlovda va Telegram xabarida koʻrinadi.',
+          'Buyurtma raqamlari majburiy', (on) => void change({ orderNosRequired: on }, on ? 'Buyurtma raqamlari endi majburiy' : 'Buyurtma raqamlari endi ixtiyoriy'))}
+        {owner && <p className="text-xs text-ink-3">Buni boshqa xodimlarga ham ruxsat qilish mumkin: Ishchilar → xodim → “Buyurtma raqami majburiyligini boshqarish”.</p>}
       </div>
       {error && <div className="mt-3"><Alert>{error}</Alert></div>}
     </Card>
