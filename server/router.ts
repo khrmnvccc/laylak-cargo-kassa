@@ -2614,35 +2614,110 @@ async function sendMonthlyReport(month: string): Promise<'sent' | 'off' | 'nobod
 
 // The monthly report comes by itself on the last day of every month at this time (Tashkent).
 const MONTHLY_REPORT_TIME = '18:00';
+const LOCAL_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** Last day of a month ('YYYY-MM' -> 'YYYY-MM-DD'). */
+const monthLastDay = (month: string) => { const [y, m] = month.split('-').map(Number); return `${month}-${pad2(new Date(Date.UTC(y, m, 0)).getUTCDate())}`; };
+/** The month before ('2026-01' -> '2025-12'). */
+const prevMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${pad2(m - 1)}`; };
+/** Now in Tashkent as 'YYYY-MM-DDTHH:MM'. */
+const tashkentNowLocal = () => new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 16);
 
-/** Once a month: on its last day, after 18:00. The month is claimed in app_meta first, so it never goes twice. */
-async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string }> {
-  const today = todayTashkent();
-  if (addDays(today, 1).slice(0, 7) === today.slice(0, 7)) return { sent: false, reason: 'not-last-day' };
-  const [h, m] = MONTHLY_REPORT_TIME.split(':').map(Number);
-  if (tashkentMinutes() < h * 60 + m) return { sent: false, reason: 'early' };
-  const month = today.slice(0, 7);
-  if (monthlySentFor === month) return { sent: false, reason: 'already-sent' };
-  const claimed = await query(
-    `INSERT INTO app_meta (key, value) VALUES ('monthly_report', $1::jsonb)
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-      WHERE app_meta.value->>'month' IS DISTINCT FROM $2
-     RETURNING key`,
-    [JSON.stringify({ month }), month],
-  );
-  monthlySentFor = month;
-  if (!claimed.length) return { sent: false, reason: 'already-sent' };
-  try {
-    const result = await sendMonthlyReport(month);
-    return result === 'sent' ? { sent: true } : { sent: false, reason: result };
-  } catch (error) {
-    monthlySentFor = null;
-    await query(`DELETE FROM app_meta WHERE key = 'monthly_report'`);
-    if (error instanceof HttpError && error.status === 400) return { sent: false, reason: 'not-connected' };
-    throw error;
+/**
+ * When each month's report goes out. By default on its last day at 18:00; the owner can pick another day and time
+ * for a month (they close the month on different days, sometimes a few days into the next one).
+ */
+async function monthlyDates(): Promise<Record<string, string>> {
+  const rows = await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'monthly_report_dates'`);
+  const dates = rows[0]?.value?.dates;
+  return dates && typeof dates === 'object' ? dates : {};
+}
+const monthlyDueAt = (month: string, dates: Record<string, string>) => dates[month] || `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`;
+
+/** Which time each month was last sent for: { sent: { 'YYYY-MM': 'YYYY-MM-DDTHH:MM' } } (the old { month } is read too). */
+async function monthlySent(): Promise<Record<string, string>> {
+  const rows = await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'monthly_report'`);
+  const v = rows[0]?.value ?? {};
+  const sent: Record<string, string> = { ...(v.sent ?? {}) };
+  if (typeof v.month === 'string' && !sent[v.month]) sent[v.month] = `${monthLastDay(v.month)}T${MONTHLY_REPORT_TIME}`;
+  return sent;
+}
+
+/**
+ * Sends a month's report once its time has come (its last day at 18:00, or the day the owner picked), once per
+ * that time: if the owner moves the time later, it goes again then. Claimed in app_meta so two requests never both send.
+ */
+async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string; month?: string }> {
+  const now = tashkentNowLocal();
+  const dates = await monthlyDates();
+  const sent = await monthlySent();
+  const thisMonth = now.slice(0, 7);
+  let reason = 'not-due';
+  for (const month of [prevMonth(thisMonth), thisMonth]) {
+    const due = monthlyDueAt(month, dates);
+    // Why nothing went: 'early' on the day before its time, 'already-sent' for a time that passed in the last two days.
+    if (sent[month] === due) { if (now >= due && reason === 'not-due' && now.slice(0, 10) <= addDays(due.slice(0, 10), 2)) reason = 'already-sent'; continue; }
+    if (now < due) { if (due.slice(0, 10) === now.slice(0, 10)) reason = 'early'; continue; }
+    // A missed default time is caught up within two days (the site was not reachable); never weeks later.
+    if (!dates[month] && now.slice(0, 10) > addDays(due.slice(0, 10), 2)) continue;
+    const key = `${month}@${due}`;
+    if (monthlySentFor === key) { reason = 'already-sent'; continue; }
+    const next = { ...sent, [month]: due };
+    for (const m of Object.keys(next)) if (m < prevMonth(prevMonth(thisMonth))) delete next[m];
+    const claimed = await query(
+      `INSERT INTO app_meta (key, value) VALUES ('monthly_report', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        WHERE COALESCE(app_meta.value->'sent'->>$2, CASE WHEN app_meta.value->>'month' = $2 THEN $4 END) IS DISTINCT FROM $3
+       RETURNING key`,
+      [JSON.stringify({ sent: next }), month, due, `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`],
+    );
+    monthlySentFor = key;
+    if (!claimed.length) { reason = 'already-sent'; continue; }
+    try {
+      const result = await sendMonthlyReport(month);
+      return result === 'sent' ? { sent: true, month } : { sent: false, reason: result, month };
+    } catch (error) {
+      monthlySentFor = null;
+      await query(`INSERT INTO app_meta (key, value) VALUES ('monthly_report', $1::jsonb)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [JSON.stringify({ sent })]);
+      if (error instanceof HttpError && error.status === 400) return { sent: false, reason: 'not-connected' };
+      throw error;
+    }
   }
+  return { sent: false, reason };
 }
 let monthlySentFor: string | null = null;
+
+// The owner picks when a month's report goes out (or goes back to the last day, 18:00).
+route('GET', '/telegram/monthly-date', 'owner', async (ctx) => {
+  const month = String(ctx.query.month ?? todayTashkent().slice(0, 7));
+  if (!MONTH_RE.test(month)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
+  const dates = await monthlyDates();
+  const sent = await monthlySent();
+  return { month, at: monthlyDueAt(month, dates), custom: Boolean(dates[month]), defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`, sentAt: sent[month] ?? null };
+});
+
+route('PUT', '/telegram/monthly-date', 'owner', async (ctx) => {
+  const month = String(ctx.body?.month ?? '');
+  const thisMonth = todayTashkent().slice(0, 7);
+  if (!MONTH_RE.test(month) || month < prevMonth(thisMonth) || month > thisMonth) throw new HttpError(400, 'Faqat shu oy yoki oʻtgan oy uchun vaqt belgilanadi');
+  const at = ctx.body?.at == null || ctx.body.at === '' ? null : String(ctx.body.at);
+  if (at !== null) {
+    if (!LOCAL_AT_RE.test(at) || Number.isNaN(Date.parse(`${at}:00Z`))) throw new HttpError(400, 'Sana va vaqtni toʻgʻri tanlang');
+    if (at.slice(0, 10) < `${month}-01`) throw new HttpError(400, 'Hisobot oy boshlanmasdan oldin yuborilmaydi');
+    if (at.slice(0, 10) > addDays(monthLastDay(month), 15)) throw new HttpError(400, 'Oy tugaganidan keyin koʻpi bilan 15 kun ichida boʻlsin');
+  }
+  const dates = await monthlyDates();
+  if (at) dates[month] = at; else delete dates[month];
+  for (const m of Object.keys(dates)) if (m < prevMonth(thisMonth)) delete dates[m];
+  await query(
+    `INSERT INTO app_meta (key, value) VALUES ('monthly_report_dates', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify({ dates })],
+  );
+  await audit(null, ctx.user, 'monthly_date_set', 'telegram', null, { month, at });
+  return { month, at: monthlyDueAt(month, dates), custom: Boolean(dates[month]), defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}` };
+});
 
 // "Hozir yuborish": the owner sends a month's report whenever they like (this month so far, or an earlier one).
 route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
