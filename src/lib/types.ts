@@ -76,6 +76,8 @@ export interface PaymentList extends Totals {
   items: Payment[];
   limit: number;
   offset: number;
+  /** With the Filtr on: the client IDs whose payments are listed. */
+  found?: string[];
 }
 
 export interface PeriodRow extends Totals {

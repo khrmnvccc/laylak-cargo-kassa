@@ -1084,10 +1084,26 @@ route('POST', '/payments/import', 'payments.import', async (ctx) => {
 
 route('GET', '/payments', 'user', async (ctx) => {
   const q = ctx.query;
-  const { from, to } = parseRange(q, 6);
+  // Filtr: one client's payments over all time, found by their ID or by one of their order numbers (Buyurtma №).
+  const findBy = q.findBy === 'order' || q.findBy === 'client' ? q.findBy : null;
+  const find = findBy === 'order' ? (q.find || '').toUpperCase().replace(/[^0-9A-Z-]/g, '').slice(0, 30)
+    : findBy === 'client' ? (q.find || '').trim().toUpperCase().slice(0, 40) : '';
+  let found: string[] | undefined;
+  if (findBy && find) {
+    found = findBy === 'client' ? [find] : (await query(
+      `SELECT DISTINCT client_code FROM (
+         SELECT p.client_code FROM payments p WHERE p.order_nos @> ARRAY[$1::text] AND ${inBranch('p.branch_id', 2)}
+         UNION SELECT o.client_code FROM orders o WHERE o.deleted_at IS NULL AND ${ORDER_NO_SQL} = $1::text AND ${inBranch('o.branch_id', 2)}
+         UNION SELECT p.client_code FROM payments p WHERE p.note ~ ('(^|[^0-9])' || $1::text || '([^0-9]|$)') AND ${inBranch('p.branch_id', 2)}
+       ) x ORDER BY 1 LIMIT 20`,
+      [find, ctx.view],
+    )).map((r: { client_code: string }) => r.client_code);
+  }
+  const { from, to } = found ? { from: '2000-01-01', to: todayTashkent() } : parseRange(q, 6);
   const where = ['1=1', RANGE_SQL(1, 2), inBranch('p.branch_id', 3)];
   const params: unknown[] = [from, to, ctx.view];
   const add = (sql: string, value: unknown) => { params.push(value); where.push(sql.replace('?', `$${params.length}`)); };
+  if (found) add('p.client_code = ANY(?::text[])', found);
   if (METHODS.includes(q.method as string)) add('p.method = ?', q.method);
   else if (q.method === 'card_all') where.push("p.method IN ('card', 'yandex', 'pochta')");
   // Without the reports right a worker sees only the payments they entered.
@@ -1123,7 +1139,7 @@ route('GET', '/payments', 'user', async (ctx) => {
       params,
     ),
   ]);
-  return { from, to, items, ...agg[0], limit, offset };
+  return { from, to, items, ...agg[0], limit, offset, ...(found && { found }) };
 });
 
 route('POST', '/payments/:id/void', 'payments.void', async (ctx) => {
