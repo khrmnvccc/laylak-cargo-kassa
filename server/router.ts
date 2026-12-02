@@ -36,7 +36,7 @@ import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } fr
 import { DEFAULT_PAGE_SETTINGS, cleanPageSettings } from '../src/lib/pageConfig.js';
 import { cleanBrand } from '../src/lib/brandConfig.js';
 import { cleanMethods, type ExtraMethod } from '../src/lib/methodsConfig.js';
-import { cleanEntry } from '../src/lib/entryConfig.js';
+import { checkOrderNos, cleanEntry } from '../src/lib/entryConfig.js';
 import { kassaXlsx, otchyotXlsx } from '../src/lib/kassaBooks.js';
 import type { BalanceMonth, Payment } from '../src/lib/types.js';
 import { orderKey } from '../src/lib/orderImport.js';
@@ -223,7 +223,7 @@ async function audit(db: { query: pg.PoolClient['query'] } | null, user: AuthUse
 const PAYMENT_COLUMNS = `p.id, p.client_code, COALESCE(p.client_name, c.full_name) AS client_name, p.amount, p.method, p.note,
   p.paid_at, p.created_by, p.created_by_name, p.created_at, p.voided_at, p.voided_by_name, p.void_reason,
   (p.legacy_id IS NOT NULL) AS is_legacy, c.phone AS client_phone, p.trips, p.branch_id::int AS branch_id,
-  p.edited_at, p.edited_by_name`;
+  p.edited_at, p.edited_by_name, p.order_nos`;
 
 async function totalsFor(from: string, to: string, view: number[]) {
   const rows = await query(
@@ -381,9 +381,14 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
   }
   // A picture of the client's orders goes to the admin on Telegram. The owner decides in Sozlamalar
   // whether it is required; without one the message goes as plain text.
+  const entry = await entrySettings();
   const photos = (Array.isArray(b.photos) ? b.photos : []).slice(0, 4).map(photoFromDataUrl);
-  if (!photos.length) { if ((await entrySettings()).photoRequired) errors.photos = 'Buyurtmalar rasmini yuklang'; }
+  if (!photos.length) { if (entry.photoRequired) errors.photos = 'Buyurtmalar rasmini yuklang'; }
   else if (photos.some((p: Buffer | null) => !p)) errors.photos = 'Rasm ochilmadi yoki juda katta. Boshqa rasm tanlang';
+  // One six-digit order number (Buyurtma №) for each trip. Whether they are required is a switch in Sozlamalar.
+  const orders = checkOrderNos(b.orderNos, trips, entry.orderNosRequired);
+  if (orders.error && !errors.trips) errors.orderNos = orders.error;
+  const orderNos = orders.orderNos;
 
   let paidAt: string | null = null;
   if (b.paidAt) {
@@ -407,20 +412,20 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
                            THEN NOW() ELSE clients.updated_at END`,
       [clientCode, clientName],
     );
-    // One row, or two for a mixed payment: the cash part (it carries the trips) and the card part.
-    const parts: Array<{ amount: number; method: string; trips: number | null }> = cashPart === null
-      ? [{ amount, method, trips }]
-      : [{ amount: cashPart, method: 'cash', trips }, { amount: amount - cashPart, method, trips: trips === null ? null : 0 }];
+    // One row, or two for a mixed payment: the cash part (it carries the trips and order numbers) and the card part.
+    const parts: Array<{ amount: number; method: string; trips: number | null; orderNos: string[] }> = cashPart === null
+      ? [{ amount, method, trips, orderNos }]
+      : [{ amount: cashPart, method: 'cash', trips, orderNos }, { amount: amount - cashPart, method, trips: trips === null ? null : 0, orderNos: [] }];
     const ids: string[] = [];
     for (const part of parts) {
       const inserted = await db.query(
-        `INSERT INTO payments (client_code, client_name, amount, method, note, paid_at, created_by, created_by_name, trips, branch_id)
-         VALUES ($1, NULLIF($2, ''), $3, $4, NULLIF($5, ''), COALESCE($6::timestamptz, NOW()), $7, $8, $9, $10)
+        `INSERT INTO payments (client_code, client_name, amount, method, note, paid_at, created_by, created_by_name, trips, branch_id, order_nos)
+         VALUES ($1, NULLIF($2, ''), $3, $4, NULLIF($5, ''), COALESCE($6::timestamptz, NOW()), $7, $8, $9, $10, $11::text[])
          RETURNING id`,
-        [clientCode, clientName, part.amount, part.method, note, paidAt, ctx.user!.id, ctx.user!.full_name, part.trips, branchId],
+        [clientCode, clientName, part.amount, part.method, note, paidAt, ctx.user!.id, ctx.user!.full_name, part.trips, branchId, part.orderNos.length ? part.orderNos : null],
       );
       ids.push(inserted.rows[0].id);
-      await audit(db, ctx.user, 'payment_create', 'payment', inserted.rows[0].id, { clientCode, amount: part.amount, method: part.method, ...(cashPart !== null && { mixed: amount }) });
+      await audit(db, ctx.user, 'payment_create', 'payment', inserted.rows[0].id, { clientCode, amount: part.amount, method: part.method, ...(cashPart !== null && { mixed: amount }), ...(part.orderNos.length && { orderNos: part.orderNos }) });
     }
     const full = await db.query(
       `SELECT ${PAYMENT_COLUMNS} FROM payments p LEFT JOIN clients c ON c.code = p.client_code WHERE p.id = ANY($1::uuid[]) ORDER BY p.method = 'cash' DESC`,
@@ -431,7 +436,10 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
   const telegram = await reportLater(ctx.user, payment[0].id, async () => sendIfOn(await paymentCaption({
     method: cashPart === null ? method : `Naqd + ${METHOD_LABEL[method] || method}`, amount, by: ctx.user!.full_name, at: payment[0].paid_at, note, branch: payment[0].branch_id,
     lines: [`${clientCode}${clientName ? ` · ${clientName}` : ''}`],
-    details: cashPart === null ? undefined : [`Naqd: ${som(cashPart)}`, `${METHOD_LABEL[method] || method}: ${som(amount - cashPart)}`],
+    details: [
+      ...(cashPart === null ? [] : [`Naqd: ${som(cashPart)}`, `${METHOD_LABEL[method] || method}: ${som(amount - cashPart)}`]),
+      ...(orderNos.length ? [`📦 Buyurtma №: ${orderNos.join(', ')}`] : []),
+    ],
   }), photos.length ? photos as Buffer[] : null, payment[0].id));
   return { status: 201, body: { payment: payment[0], payments: payment, telegram } };
 });
@@ -2395,8 +2403,14 @@ route('PUT', '/methods', 'owner', async (ctx) => {
 // Payment entry: whether a new payment needs the orders picture.
 route('GET', '/entry', 'user', async () => ({ entry: await entrySettings() }));
 
-route('PUT', '/entry', 'owner', async (ctx) => {
-  const entry = cleanEntry(ctx.body?.entry);
+// The owner sets everything here. Someone given the "entry.orders" right may switch only the order-number rule.
+route('PUT', '/entry', 'user', async (ctx) => {
+  const asked = cleanEntry(ctx.body?.entry);
+  let entry = asked;
+  if (ctx.user!.role !== 'owner') {
+    if (!ctx.user!.permissions.includes('entry.orders')) throw new HttpError(403, 'Bu sozlamani oʻzgartirishga ruxsatingiz yoʻq');
+    entry = { ...(await entrySettings()), orderNosRequired: asked.orderNosRequired };
+  }
   await query(
     `INSERT INTO app_meta (key, value) VALUES ('entry', $1::jsonb)
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,

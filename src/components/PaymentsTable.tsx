@@ -168,6 +168,7 @@ export function PaymentDetail({ payment, onClose, onSaved, startEditing = false 
     ['Mijoz ismi', payment.client_name || '—'],
     ['Toʻlov turi', <MethodBadge key="m" method={payment.method} />],
     ['Reyslar soni', payment.trips ? `${payment.trips} ta` : '—'],
+    ...(payment.order_nos?.length ? [['Buyurtma №', <span key="o" className="num">{payment.order_nos.join(', ')}</span>] as [string, React.ReactNode]] : []),
     ['Sana va vaqt', dateTime(payment.paid_at)],
     ['Kiritgan ishchi', payment.created_by_name],
     ['Izoh', payment.note || '—'],

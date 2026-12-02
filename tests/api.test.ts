@@ -86,6 +86,9 @@ test('setup, roles, shared data, and report math', async () => {
   assert.equal(setup.status, 200, JSON.stringify(setup.body));
   assert.equal(setup.body.user.role, 'owner');
   assert.equal((await anon.call('POST', '/setup', { setupKey: 'test-key', username: 'xx2', fullName: 'X', password: 'password123' })).status, 409);
+  // Order numbers are required by default; most tests here are about other things, so they start with them optional.
+  assert.equal((await admin.call('GET', '/entry')).body.entry.orderNosRequired, true);
+  assert.equal((await admin.call('PUT', '/entry', { entry: { photoRequired: true, orderNosRequired: false } })).status, 200);
 
   for (const [username, fullName] of [['ali', 'Ali Valiyev'], ['vali', 'Vali Aliyev']]) {
     const r = await admin.call('POST', '/staff', { username, fullName, password: 'worker123', role: 'worker' });
@@ -1577,16 +1580,59 @@ test('owner makes the orders picture optional; a payment without one is then sav
   await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
   const w = new Client();
   await w.call('POST', '/auth/login', { username: 'chilonzor', password: 'worker123' });
-  assert.deepEqual((await w.call('GET', '/entry')).body.entry, { photoRequired: true });
+  assert.deepEqual((await w.call('GET', '/entry')).body.entry, { photoRequired: true, orderNosRequired: false });
   assert.equal((await w.call('PUT', '/entry', { entry: { photoRequired: false } })).status, 403);
   assert.deepEqual(Object.keys((await w.call('POST', '/payments', { clientCode: 'NP1', amount: 5000, method: 'cash' })).body.fields), ['photos']);
-  assert.deepEqual((await owner.call('PUT', '/entry', { entry: { photoRequired: false, junk: 1 } })).body.entry, { photoRequired: false });
+  assert.deepEqual((await owner.call('PUT', '/entry', { entry: { photoRequired: false, orderNosRequired: false, junk: 1 } })).body.entry, { photoRequired: false, orderNosRequired: false });
   assert.equal((await w.call('GET', '/entry')).body.entry.photoRequired, false);
   assert.equal((await w.call('POST', '/payments', { clientCode: 'NP1', amount: 5000, method: 'cash' })).status, 201);
   // A broken picture is still refused, even when pictures are optional.
   assert.equal((await w.call('POST', '/payments', { photos: ['data:text/html;base64,PGI+'], clientCode: 'NP1', amount: 5000, method: 'cash' })).status, 400);
-  await owner.call('PUT', '/entry', { entry: { photoRequired: true } });
+  await owner.call('PUT', '/entry', { entry: { photoRequired: true, orderNosRequired: false } });
   assert.equal((await w.call('POST', '/payments', { clientCode: 'NP1', amount: 5000, method: 'cash' })).status, 400);
+});
+
+test('order numbers: one six-digit Buyurtma № per trip when required; the right to switch it is granted by the owner', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  const w = new Client();
+  await w.call('POST', '/auth/login', { username: 'chilonzor', password: 'worker123' });
+  // A worker without the right cannot switch it.
+  assert.equal((await w.call('PUT', '/entry', { entry: { photoRequired: true, orderNosRequired: true } })).status, 403);
+  assert.equal((await owner.call('PUT', '/entry', { entry: { photoRequired: true, orderNosRequired: true } })).status, 200);
+
+  const pay = (extra: Record<string, unknown>) => w.call('POST', '/payments', { photos: PHOTOS, clientCode: 'ON1', amount: 50000, method: 'cash', ...extra });
+  assert.equal((await pay({ trips: 3 })).body.fields.orderNos, '3 ta buyurtma raqamini kiriting (0 tasi yozilgan)');
+  assert.equal((await pay({ trips: 3, orderNos: ['108949', '122943'] })).body.fields.orderNos, '3 ta buyurtma raqamini kiriting (2 tasi yozilgan)');
+  assert.equal((await pay({ trips: 2, orderNos: ['108949', '12294'] })).body.fields.orderNos, 'Buyurtma raqami 6 ta raqamdan iborat boʻlsin');
+  assert.equal((await pay({ trips: 2, orderNos: ['108949', '108949'] })).body.fields.orderNos, 'Bir xil buyurtma raqami ikki marta yozilgan');
+  assert.match((await pay({ trips: 1, orderNos: ['108949', '122943'] })).body.fields.orderNos, /Reyslar soni 1 ta/);
+  assert.equal((await pay({})).body.fields.orderNos, 'Buyurtma raqamini kiriting');
+  const ok = await pay({ trips: 2, orderNos: ['108949', ' 122943 '] });
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  assert.deepEqual(ok.body.payment.order_nos, ['108949', '122943']);
+  // Zero trips needs no number. A mixed payment keeps the numbers on its cash part.
+  assert.equal((await pay({ trips: 0 })).status, 201);
+  const mixed = await w.call('POST', '/payments', { photos: PHOTOS, clientCode: 'ON1', amount: 50000, method: 'card', cashPart: 20000, trips: 1, orderNos: ['248832'] });
+  assert.equal(mixed.status, 201);
+  assert.deepEqual(mixed.body.payments.map((p: any) => p.order_nos), [['248832'], null]);
+
+  // The owner gives the worker the right: the worker may switch the order-number rule, but not the picture rule.
+  const staff = (await owner.call('GET', '/staff')).body;
+  const me = (staff.items ?? staff.staff ?? staff).find((u: any) => u.username === 'chilonzor');
+  const grant = await owner.call('PATCH', `/staff/${me.id}`, { permissions: [...me.permissions, 'entry.orders'] });
+  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  await w.call('POST', '/auth/login', { username: 'chilonzor', password: 'worker123' });
+  const off = await w.call('PUT', '/entry', { entry: { photoRequired: false, orderNosRequired: false } });
+  assert.equal(off.status, 200);
+  assert.deepEqual(off.body.entry, { photoRequired: true, orderNosRequired: false });
+  assert.equal((await pay({ trips: 3 })).status, 201);
+  // Typed numbers are still checked when the rule is off.
+  assert.equal((await pay({ trips: 1, orderNos: ['12'] })).status, 400);
+  // Taking the right back.
+  assert.equal((await owner.call('PATCH', `/staff/${me.id}`, { permissions: me.permissions })).status, 200);
+  await w.call('POST', '/auth/login', { username: 'chilonzor', password: 'worker123' });
+  assert.equal((await w.call('PUT', '/entry', { entry: { photoRequired: true, orderNosRequired: true } })).status, 403);
 });
 
 test('mixed payment: part cash, part card, saved as two payments', async () => {

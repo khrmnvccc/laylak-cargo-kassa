@@ -4,7 +4,7 @@ import { DEFAULT_PAGE_SETTINGS, type PageSettings } from './pageConfig';
 
 // Mirrors server/perms.ts. The owner (Ega) always has every right; for admins and workers each one is switched on or off.
 export type Perm =
-  | 'payments.create' | 'payments.backdate' | 'payments.void' | 'payments.import'
+  | 'payments.create' | 'payments.backdate' | 'payments.void' | 'payments.import' | 'entry.orders'
   | 'orders.manage' | 'orders.delete' | 'reports.view'
   | 'kassa.cash' | 'kassa.card' | 'expenses.create' | 'expenses.void' | 'kassa.adjust' | 'kassa.import'
   | 'clients.view' | 'clients.edit' | 'staff.view' | 'staff.manage' | 'messages.manage';
@@ -18,6 +18,7 @@ export const PERM_GROUPS: Array<{ title: string; perms: Array<{ perm: Perm; labe
       { perm: 'payments.backdate', label: 'Oʻtgan sana bilan kiritish', hint: 'Toʻlov vaqtini qoʻlda oʻzgartiradi' },
       { perm: 'payments.void', label: 'Toʻlovni tahrirlash va bekor qilish', hint: 'Xato kiritilgan toʻlovni tuzatadi (turi, summa, izoh) yoki sabab bilan bekor qiladi' },
       { perm: 'payments.import', label: 'Hisobot yuklash', hint: 'Excel/CSV hisobotdan toʻlovlarni yuklaydi' },
+      { perm: 'entry.orders', label: 'Buyurtma raqami majburiyligini boshqarish', hint: 'Sozlamalarda toʻlovga buyurtma raqamlari majburiy yoki ixtiyoriy boʻlishini yoqadi-oʻchiradi' },
     ],
   },
   {
@@ -71,7 +72,7 @@ export const PERM_INFO = PERM_GROUPS.flatMap((g) => g.perms);
 export const NEEDS_KASSA: Perm[] = ['expenses.create', 'expenses.void', 'kassa.adjust', 'kassa.import'];
 
 /** An admin starts with every right except these; only the owner hands them out. */
-export const OWNER_GRANTED: Perm[] = ['messages.manage'];
+export const OWNER_GRANTED: Perm[] = ['messages.manage', 'entry.orders'];
 export const ADMIN_DEFAULT: Perm[] = PERM_INFO.map((p) => p.perm).filter((p) => !OWNER_GRANTED.includes(p));
 
 export const can = (user: User, perm: Perm) => user.role === 'owner' || !!user.permissions?.includes(perm);

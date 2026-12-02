@@ -34,6 +34,8 @@ export interface Payment {
   /** Last edit (type, sum, note…), if the payment was changed after it was entered. */
   edited_at?: string | null;
   edited_by_name?: string | null;
+  /** Order numbers (Buyurtma №) typed with the payment, one for each trip. */
+  order_nos?: string[] | null;
 }
 
 export interface Totals {

@@ -11,6 +11,7 @@ import { printPaymentLabel } from '../lib/print';
 import { TELEGRAM_MISS, photoDataUrl } from '../lib/photo';
 import { useEntryMethods } from '../lib/methods';
 import { useEntrySettings } from '../lib/entry';
+import { MAX_ORDER_NOS, ORDER_NO_RE } from '../lib/entryConfig';
 import { Alert, Button, Card, CardBreakdown, CardHeader, EmptyState, Field, Input, MethodBadge, Modal, PageHeader, SkeletonRows, Textarea, cx, useToast } from '../components/ui';
 import { can } from '../lib/perms';
 import { DateTimePicker } from '../components/Pickers';
@@ -18,7 +19,7 @@ import { DateTimePicker } from '../components/Pickers';
 interface ClientInfo { client: { code: string; full_name: string | null }; stats: { total: number; count: number } }
 const METHOD_ICONS = { cash: Banknote, card: CreditCard, yandex: Navigation, pochta: Mail };
 
-type Errors = Partial<Record<'clientCode' | 'clientName' | 'amount' | 'method' | 'cashPart' | 'paidAt' | 'note' | 'photos' | 'trips', string>>;
+type Errors = Partial<Record<'clientCode' | 'clientName' | 'amount' | 'method' | 'cashPart' | 'paidAt' | 'note' | 'photos' | 'trips' | 'orderNos', string>>;
 const MAX_PHOTOS = 4;
 
 function nowLocalInput(): string {
@@ -42,12 +43,18 @@ export default function Kassa() {
   // Yandex / Pochta only when the owner has them switched on for payment entry.
   const entryMethods = useEntryMethods();
   // The owner decides in Sozlamalar whether the orders picture is required.
-  const { photoRequired } = useEntrySettings();
+  const { photoRequired, orderNosRequired } = useEntrySettings();
   if (method !== 'cash' && !entryMethods.some((m) => m.value === method)) setMethod('card');
   const [cardOpen, setCardOpen] = useState(false);
   const [note, setNote] = useState('');
   // "Reyslar soni" for the daily report (otchyot) Excel; 1 unless the client brought more.
   const [trips, setTrips] = useState('1');
+  // One six-digit order number (Buyurtma №) for each trip; the boxes follow "Reyslar soni".
+  const [orderNos, setOrderNos] = useState<string[]>(['']);
+  const orderRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const tripCount = /^\d{1,3}$/.test(trips) ? Number(trips) : 0;
+  const boxCount = Math.min(tripCount, MAX_ORDER_NOS);
+  const filledOrderNos = orderNos.slice(0, boxCount).map((n) => n.trim()).filter(Boolean);
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
@@ -121,6 +128,21 @@ export default function Kassa() {
   const todaySummary = useApi<Summary>(seesReports ? '/summary' : null, { from: today, to: today });
   const mine = useApi<PaymentList>('/payments', { from: today, to: today, worker: user.id, limit: 20 });
 
+  function setOrderNo(i: number, value: string) {
+    // A pasted list ("108949, 122943 …") fills this box and the ones after it.
+    const found = value.match(/\d{6}/g);
+    if (found && found.length > 1) {
+      setOrderNos((list) => { const next = [...list]; found.slice(0, boxCount - i).forEach((n, k) => { next[i + k] = n; }); return next; });
+      orderRefs.current[Math.min(i + found.length, boxCount - 1)]?.focus();
+    } else {
+      const digits = value.replace(/\D/g, '').slice(0, 6);
+      setOrderNos((list) => { const next = [...list]; next[i] = digits; return next; });
+      // A scanner or quick typing moves on to the next box by itself.
+      if (digits.length === 6 && i + 1 < boxCount && !orderNos[i + 1]) orderRefs.current[i + 1]?.focus();
+    }
+    setErrors((er) => (er.orderNos ? { ...er, orderNos: undefined } : er));
+  }
+
   function validate(): Errors {
     const e: Errors = {};
     if (!normalizedCode) e.clientCode = 'Mijoz ID raqamini kiriting';
@@ -132,6 +154,13 @@ export default function Kassa() {
     if (mixed && amount && !(cashPart > 0 && cashPart < amount)) e.cashPart = 'Naqd qismi umumiy summadan kichik boʻlsin';
     if (!/^\d{1,3}$/.test(trips)) e.trips = 'Reyslar sonini kiriting';
     if (photoRequired && !photos.length) e.photos = 'Buyurtmalar rasmini yuklang';
+    if (!e.trips) {
+      if (filledOrderNos.some((n) => !ORDER_NO_RE.test(n))) e.orderNos = 'Buyurtma raqami 6 ta raqamdan iborat boʻlsin';
+      else if (new Set(filledOrderNos).size !== filledOrderNos.length) e.orderNos = 'Bir xil buyurtma raqami ikki marta yozilgan';
+      else if (orderNosRequired && filledOrderNos.length < tripCount) {
+        e.orderNos = tripCount === 1 ? 'Buyurtma raqamini kiriting' : `${tripCount} ta buyurtma raqamini kiriting (${filledOrderNos.length} tasi yozilgan)`;
+      }
+    }
     if (customTime) {
       const t = Date.parse(`${paidAtLocal}:00+05:00`);
       if (!Number.isFinite(t)) e.paidAt = 'Sana va vaqtni toʻgʻri kiriting';
@@ -163,6 +192,7 @@ export default function Kassa() {
           cashPart: mixed ? cashPart : undefined,
           note: note.trim(),
           trips: Number(trips),
+          orderNos: filledOrderNos,
           paidAt: customTime ? new Date(`${paidAtLocal}:00+05:00`).toISOString() : undefined,
           photos,
         },
@@ -174,7 +204,7 @@ export default function Kassa() {
         ? `${payment.client_code} · naqd ${money(cashPart)} + ${methodLabel(method).toLowerCase()} ${money(amount - cashPart)}`
         : `${payment.client_code} · ${money(payment.amount)} · ${methodLabel(payment.method)}` });
       if (telegram === 'off') toast({ tone: 'error', title: photos.length ? 'Rasm adminga yuborilmadi' : 'Xabar adminga yuborilmadi', description: TELEGRAM_MISS[telegram] });
-      setClientCode(''); setClientName(''); setAmountText(''); setCashText(''); setMixed(false); if (mixed) setMethod('cash'); setNote(''); setTrips('1'); setPhotos([]); setErrors({}); setCustomTime(false);
+      setClientCode(''); setClientName(''); setAmountText(''); setCashText(''); setMixed(false); if (mixed) setMethod('cash'); setNote(''); setTrips('1'); setOrderNos(['']); setPhotos([]); setErrors({}); setCustomTime(false);
       setLookup({ state: 'idle' });
       bump();
       setTimeout(() => codeRef.current?.focus(), 50);
@@ -332,6 +362,28 @@ export default function Kassa() {
               </Field>
             </div>
 
+            {boxCount > 0 && (
+              <Field label={boxCount === 1 ? 'Buyurtma raqami' : `Buyurtma raqamlari · ${boxCount} ta`} required={orderNosRequired} error={errors.orderNos}
+                hint={orderNosRequired ? 'Har bir reys uchun 6 xonali buyurtma raqami. Hammasi yozilmasa toʻlov saqlanmaydi'
+                  : 'Ixtiyoriy. Har bir reys uchun 6 xonali buyurtma raqami'}>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                  {Array.from({ length: boxCount }, (_, i) => {
+                    const v = orderNos[i] ?? '';
+                    const bad = Boolean(errors.orderNos) && (v ? !ORDER_NO_RE.test(v) : orderNosRequired);
+                    return (
+                      <label key={i} className="relative block">
+                        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">№</span>
+                        <Input ref={(el) => { orderRefs.current[i] = el; }} inputMode="numeric" value={v} invalid={bad} autoComplete="off"
+                          aria-label={`${i + 1}-reys buyurtma raqami`} placeholder={boxCount > 1 ? `${i + 1}-reys` : '000000'}
+                          onChange={(e) => setOrderNo(i, e.target.value)} className="h-10 pl-8 font-medium tracking-wider num" />
+                      </label>
+                    );
+                  })}
+                </div>
+                {tripCount > MAX_ORDER_NOS && <div className="mt-1 text-xs text-danger">Bir toʻlovda {MAX_ORDER_NOS} tadan koʻp reys boʻlsa, toʻlovni boʻlib kiriting</div>}
+              </Field>
+            )}
+
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Sana va vaqt" error={errors.paidAt}
                 hint={can(user, 'payments.backdate') ? (customTime ? 'Oʻtgan sanani kiritish' : 'Saqlash vaqtida avtomatik qoʻyiladi') : 'Server vaqti boʻyicha avtomatik qoʻyiladi'}>
@@ -419,6 +471,7 @@ export default function Kassa() {
           <Row k="Mijoz ID" v={normalizedCode} />
           <Row k="Mijoz ismi" v={clientName.trim() || '—'} />
           <Row k="Reyslar soni" v={trips} />
+          {filledOrderNos.length > 0 && <Row k="Buyurtma №" v={filledOrderNos.join(', ')} />}
           <Row k="Sana va vaqt" v={customTime ? dateTime(new Date(`${paidAtLocal}:00+05:00`).toISOString()) : 'Hozir'} />
           <Row k="Ishchi" v={user.full_name} />
           {note.trim() && <Row k="Izoh" v={note.trim()} />}
