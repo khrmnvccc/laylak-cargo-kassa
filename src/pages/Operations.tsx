@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { OPERATIONS_PAGE_SIZE } from '../lib/prefetch';
-import { ChevronDown, ChevronLeft, ChevronRight, Download, Search, Upload, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, Search, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApi } from '../lib/live';
 import { useCardMethods } from '../lib/methods';
@@ -30,6 +30,16 @@ export default function Operations({ params }: { params: URLSearchParams }) {
   const [search, setSearch] = useState(params.get('client') || '');
   const [debounced, setDebounced] = useState(search);
   const [page, setPage] = useState(0);
+  // Filtr: a client's payments over all time, by their ID or by one of their order numbers (Buyurtma №).
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [findBy, setFindBy] = useState<'order' | 'client'>('order');
+  const [findText, setFindText] = useState('');
+  const [find, setFind] = useState<{ by: 'order' | 'client'; value: string } | null>(null);
+  const applyFind = () => {
+    const value = findBy === 'order' ? findText.replace(/[\s#№]/g, '') : findText.trim().toUpperCase();
+    setFind(value ? { by: findBy, value } : null);
+    setFilterOpen(false);
+  };
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   // A tapped payment notification comes here as ?payment=<id> and opens that payment.
@@ -41,7 +51,7 @@ export default function Operations({ params }: { params: URLSearchParams }) {
     const id = setTimeout(() => setDebounced(search.trim()), 300);
     return () => clearTimeout(id);
   }, [search]);
-  useEffect(() => setPage(0), [range.from, range.to, method, worker, status, debounced]);
+  useEffect(() => setPage(0), [range.from, range.to, method, worker, status, debounced, find?.by, find?.value]);
 
   const filters = {
     ...range,
@@ -49,6 +59,8 @@ export default function Operations({ params }: { params: URLSearchParams }) {
     worker: worker || undefined,
     status,
     q: debounced || undefined,
+    findBy: find?.by,
+    find: find?.value,
   };
   const { data, error, loading, reload } = useApi<PaymentList>('/payments', { ...filters, limit: PAGE_SIZE, offset: page * PAGE_SIZE });
   const workers = useApi<Summary>('/summary', range);
@@ -96,7 +108,9 @@ export default function Operations({ params }: { params: URLSearchParams }) {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 xl:ml-auto">
-            <DateRangePicker value={range} onChange={setRange} />
+            <Button size="sm" icon={<Filter className="size-4" />} onClick={() => { setFilterOpen((o) => !o); if (find) { setFindBy(find.by); setFindText(find.value); } }}
+              aria-expanded={filterOpen} className={cx('h-9', find && 'ring-2 ring-[var(--primary)]')}>Filtr</Button>
+            {!find && <DateRangePicker value={range} onChange={setRange} />}
             <Segmented value={method === 'cash' || method === 'all' ? method : 'card_all'} onChange={setMethod}
               options={[{ value: 'all', label: 'Hammasi' }, { value: 'cash', label: 'Naqd' }, { value: 'card_all', label: 'Karta' }]} />
             {method !== 'all' && method !== 'cash' && cardMethods.length > 1 && (
@@ -114,6 +128,35 @@ export default function Operations({ params }: { params: URLSearchParams }) {
             </Select>
           </div>
         </div>
+
+        {filterOpen && (
+          <form className="anim-rise flex flex-col gap-2 border-b border-line bg-surface-2 p-3 sm:flex-row sm:items-center sm:p-4"
+            onSubmit={(e) => { e.preventDefault(); applyFind(); }}>
+            <Segmented value={findBy} onChange={(v) => { setFindBy(v); setFindText(''); }}
+              options={[{ value: 'order', label: 'Buyurtma №' }, { value: 'client', label: 'Mijoz ID' }]} />
+            <Input autoFocus value={findText} inputMode={findBy === 'order' ? 'numeric' : 'text'} autoComplete="off" spellCheck={false}
+              onChange={(e) => setFindText(findBy === 'order' ? e.target.value.replace(/[^\d\s#№]/g, '').slice(0, 30) : e.target.value.toUpperCase().slice(0, 40))}
+              placeholder={findBy === 'order' ? 'Masalan: 108949' : 'Masalan: SSS-102847'} className="h-9 sm:max-w-xs num" />
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" size="sm" className="h-9" disabled={!findText.trim()}>Koʻrsatish</Button>
+              {find && <Button size="sm" className="h-9" onClick={() => { setFind(null); setFindText(''); setFilterOpen(false); }}>Filtrni olib tashlash</Button>}
+            </div>
+            <div className="text-xs text-ink-3 sm:ml-auto">Shu mijozning butun davrdagi barcha toʻlovlari chiqadi</div>
+          </form>
+        )}
+        {find && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-sm sm:px-4">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[color-mix(in_srgb,var(--primary)_12%,var(--surface))] px-3 py-1 font-medium text-ink">
+              {find.by === 'order' ? `Buyurtma № ${find.value}` : `Mijoz ID ${find.value}`}
+              <button type="button" aria-label="Filtrni olib tashlash" onClick={() => { setFind(null); setFindText(''); }} className="text-ink-3 hover:text-ink"><X className="size-3.5" /></button>
+            </span>
+            <span className="text-ink-3">
+              {!data ? '' : find.by === 'order'
+                ? (data.found?.length ? `Mijoz: ${data.found.join(', ')} · butun davr` : 'Bu buyurtma raqami hech bir toʻlovda yoki buyurtmada topilmadi')
+                : 'Butun davr'}
+            </span>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-px border-b border-line bg-line lg:grid-cols-5">
           {[
@@ -135,7 +178,7 @@ export default function Operations({ params }: { params: URLSearchParams }) {
         {cardOpen && <div className="border-b border-line p-3"><CardBreakdown t={data} /></div>}
 
         {error && !data ? <ErrorState message={error} onRetry={reload} /> : loading ? <SkeletonRows rows={8} cols={6} /> : !data?.items.length ? (
-          <EmptyState title="Operatsiya topilmadi" description={`${rangeLabel(range.from, range.to)} oraligʻida filtrlarga mos toʻlov yoʻq.`} />
+          <EmptyState title="Operatsiya topilmadi" description={find ? 'Bu filtrga mos toʻlov yoʻq.' : `${rangeLabel(range.from, range.to)} oraligʻida filtrlarga mos toʻlov yoʻq.`} />
         ) : (
           <>
             <PaymentsTable items={data.items} openId={openId} onOpened={opened} />

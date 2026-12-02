@@ -57,7 +57,8 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
                 </td>
                 {!compact && (
                   <td className={cx(td, 'max-w-[260px] truncate text-ink-3')}>
-                    {p.voided_at ? <Badge tone="danger"><Ban className="size-3" />Bekor qilingan</Badge> : p.note || '—'}
+                    {p.voided_at ? <Badge tone="danger"><Ban className="size-3" />Bekor qilingan</Badge> : p.note || (p.order_nos?.length ? null : '—')}
+                    {p.order_nos?.length ? <div className="truncate text-xs text-ink-2 num">№ {p.order_nos.join(', ')}</div> : null}
                   </td>
                 )}
                 <td className="pr-3 text-ink-3"><ChevronRight className="size-4 opacity-0 transition-opacity group-hover:opacity-100" /></td>
@@ -79,6 +80,7 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
                   {p.client_name && <span className="truncate text-xs text-ink-3">{p.client_name}</span>}
                 </div>
                 <div className="mt-0.5 truncate text-xs text-ink-3">{relativeDay(p.paid_at)} · {p.created_by_name}{p.trips ? <> · <span className="font-medium text-ink-2">{p.trips} reys</span></> : null}</div>
+                {p.order_nos?.length ? <div className="mt-0.5 truncate text-xs text-ink-2 num">№ {p.order_nos.join(', ')}</div> : null}
               </div>
               <div className="shrink-0 text-right">
                 <div className={cx('text-sm font-semibold text-ink num', p.voided_at && 'line-through')}>{money(p.amount)}</div>

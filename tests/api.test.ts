@@ -1635,6 +1635,25 @@ test('order numbers: one six-digit Buyurtma № per trip when required; the righ
   assert.equal((await w.call('PUT', '/entry', { entry: { photoRequired: true, orderNosRequired: true } })).status, 403);
 });
 
+test('Filtr in Operatsiyalar: a client\'s payments over all time, found by order number or ID', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  // ON1 has payments with orders 108949, 122943 and 248832 (previous test). Another client, another order.
+  const w = new Client();
+  await w.call('POST', '/auth/login', { username: 'chilonzor', password: 'worker123' });
+  assert.equal((await w.call('POST', '/payments', { photos: PHOTOS, clientCode: 'ON2', amount: 7000, method: 'cash', trips: 1, orderNos: ['555111'] })).status, 201);
+  const byOrder = await owner.call('GET', '/payments', undefined, { findBy: 'order', find: '№ 122943', from: '2020-01-01', to: '2020-01-02' });
+  assert.equal(byOrder.status, 200);
+  assert.deepEqual(byOrder.body.found, ['ON1']);
+  assert.ok(byOrder.body.items.length >= 3, 'every payment of the client, ignoring the dates');
+  assert.ok(byOrder.body.items.every((p: any) => p.client_code === 'ON1'));
+  const byId = await owner.call('GET', '/payments', undefined, { findBy: 'client', find: 'on2' });
+  assert.deepEqual(byId.body.items.map((p: any) => p.client_code), ['ON2']);
+  const none = await owner.call('GET', '/payments', undefined, { findBy: 'order', find: '999999' });
+  assert.deepEqual(none.body.found, []);
+  assert.equal(none.body.items.length, 0);
+});
+
 test('mixed payment: part cash, part card, saved as two payments', async () => {
   const admin = new Client();
   admin.branch = 1;
