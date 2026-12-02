@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDownLeft, ArrowUpRight, Banknote, Check, ChevronDown, PieChart, Building, CircleDot, CreditCard, Fuel, HandCoins, Landmark, Package, Plane, Receipt, Scale, Search,
-  ShoppingBag, Truck, Users, X, Zap,
+  PencilLine, ShoppingBag, Truck, Users, X, Zap,
 } from 'lucide-react';
 import { useApi } from '../lib/live';
 import { useAuth } from '../lib/auth';
-import { kassaSources } from '../lib/perms';
+import { can, kassaSources } from '../lib/perms';
+import { PaymentDetail } from '../components/PaymentsTable';
+import { ExpenseDetail } from '../components/ExpenseDetail';
+import type { Expense, ExpenseCategory, Method, Payment } from '../lib/types';
 import { useShownMethod } from '../lib/methods';
 import { EXPENSE_CATEGORIES } from '../lib/expenses';
 import { addDays, dateTime, endOfMonth, formatDate, methodLabel, money, monthLabel, rangeLabel, startOfMonth, timeOf, todayTashkent, weekday, dateOf } from '../lib/format';
@@ -462,7 +465,23 @@ function OpRow({ op, method, onOpen }: { op: Op; method: string | null; onOpen: 
   );
 }
 
+/** The payment or expense behind a row, for the edit form. */
+const opPayment = (op: Op): Payment => ({
+  id: op.id, client_code: op.client_code || '', client_name: op.client_name, amount: op.amount, method: (op.method || 'cash') as Method, note: op.note,
+  paid_at: op.at, created_by: null, created_by_name: op.by_name, created_at: op.at, voided_at: null, voided_by_name: null, void_reason: null,
+  is_legacy: false, trips: op.trips,
+});
+const opExpense = (op: Op): Expense => ({
+  id: op.id, amount: op.amount, source: op.source, category: (op.category || 'boshqa') as ExpenseCategory, note: op.note, spent_at: op.at,
+  created_by_name: op.by_name, voided_at: null, voided_by_name: null, void_reason: null,
+});
+
 function OpDetails({ op, method, onClose }: { op: Op; method: string | null; onClose: () => void }) {
+  const { user } = useAuth();
+  const [editing, setEditing] = useState(false);
+  const canEdit = op.kind === 'income' ? can(user, 'payments.void') : op.kind === 'expense' ? can(user, 'expenses.void') : false;
+  if (editing && op.kind === 'income') return <PaymentDetail payment={opPayment(op)} startEditing onClose={onClose} />;
+  if (editing && op.kind === 'expense') return <ExpenseDetail expense={opExpense(op)} startEditing onClose={onClose} />;
   const rows: Array<[string, ReactNode]> = [
     ['Turi', KIND_LABEL[op.kind]],
     ['Kassa', kassaLabel(op.source)],
@@ -478,6 +497,7 @@ function OpDetails({ op, method, onClose }: { op: Op; method: string | null; onC
     <Modal open onClose={onClose} title="Operatsiya tafsiloti"
       footer={<>
         <Button variant="ghost" onClick={onClose}>Yopish</Button>
+        {canEdit && <Button icon={<PencilLine className="size-4" />} onClick={() => setEditing(true)}>Tahrirlash</Button>}
         {op.client_code && <a href={href('clients', { id: op.client_code })} onClick={onClose}><Button className="w-full">Mijoz tarixi</Button></a>}
       </>}>
       <div className="flex items-center gap-3">

@@ -145,6 +145,8 @@ export interface Expense {
   voided_at: string | null;
   voided_by_name: string | null;
   void_reason: string | null;
+  edited_at?: string | null;
+  edited_by_name?: string | null;
 }
 
 export interface Adjustment {

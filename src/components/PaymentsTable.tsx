@@ -94,14 +94,18 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
   );
 }
 
-function PaymentDetail({ payment, onClose, onSaved }: { payment: Payment | null; onClose: () => void; onSaved: (p: Payment) => void }) {
+/** One payment's details; with `startEditing` it opens straight on the edit form (from Monitoring) and closes after saving. */
+export function PaymentDetail({ payment, onClose, onSaved, startEditing = false }: { payment: Payment | null; onClose: () => void; onSaved?: (p: Payment) => void; startEditing?: boolean }) {
   const { user } = useAuth();
   const { bump } = useLive();
   const toast = useToast();
   const cardMethods = useEntryMethods();
   const [voiding, setVoiding] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ clientCode: '', amount: '', method: 'cash', trips: '', note: '' });
+  const [editing, setEditing] = useState(startEditing && !!payment && can(user, 'payments.void') && !payment.voided_at);
+  const [form, setForm] = useState({
+    clientCode: payment?.client_code ?? '', amount: payment ? groupDigits(payment.amount) : '', method: (payment?.method ?? 'cash') as string,
+    trips: payment?.trips == null ? '' : String(payment.trips), note: payment?.note ?? '',
+  });
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -129,11 +133,11 @@ function PaymentDetail({ payment, onClose, onSaved }: { payment: Payment | null;
           trips: form.trips === '' ? null : Number(form.trips), note: form.note,
         },
       });
-      if (!res.payment) { toast({ tone: 'success', title: 'Hech narsa oʻzgarmadi' }); setEditing(false); return; }
+      if (!res.payment) { toast({ tone: 'success', title: 'Hech narsa oʻzgarmadi' }); setEditing(false); if (startEditing) close(); return; }
       toast({ tone: 'success', title: 'Toʻlov tahrirlandi', description: `${res.payment.client_code} · ${money(res.payment.amount)} · ${methodLabel(res.payment.method)}` });
       bump();
       setEditing(false);
-      onSaved(res.payment);
+      if (onSaved && !startEditing) onSaved(res.payment); else close();
     } catch (e) {
       if (e instanceof ApiError && e.fields) setFieldErrors(e.fields);
       setError((e as Error).message);
@@ -180,7 +184,7 @@ function PaymentDetail({ payment, onClose, onSaved }: { payment: Payment | null;
       footer={
         editing ? (
           <>
-            <Button onClick={() => setEditing(false)}>Ortga</Button>
+            <Button onClick={() => (startEditing ? close() : setEditing(false))}>{startEditing ? 'Bekor' : 'Ortga'}</Button>
             <Button variant="primary" loading={busy} onClick={doEdit} icon={<PencilLine className="size-4" />}>Saqlash</Button>
           </>
         ) : voiding ? (

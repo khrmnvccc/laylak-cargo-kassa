@@ -7,11 +7,12 @@ import { useCardMethods, useFold } from '../lib/methods';
 import { PrintButton } from '../components/PrintButton';
 import { ImportKassa } from '../components/ImportKassa';
 import { useApi, useLive } from '../lib/live';
-import { addDays, dateTime, formatDate, groupDigits, methodColor, methodLabel, money, nowMs, rangeLabel, startOfMonth, timeOf, todayTashkent, weekday } from '../lib/format';
+import { addDays, formatDate, groupDigits, methodColor, methodLabel, money, nowMs, rangeLabel, startOfMonth, timeOf, todayTashkent, weekday } from '../lib/format';
 import { downloadKassaBook } from '../lib/excel';
 import { can, kassaSources } from '../lib/perms';
 import { EXPENSE_CATEGORIES } from '../lib/expenses';
 import type { BalanceMonth, BalanceReport, Expense, ExpenseCategory, SourceBalance } from '../lib/types';
+import { ExpenseDetail } from '../components/ExpenseDetail';
 import { DatePicker, TimePicker } from '../components/Pickers';
 import {
   Alert, Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, IconButton, Input, MethodBadge, Modal, PageHeader, Segmented, Select,
@@ -289,7 +290,7 @@ export default function Balance() {
       {modal === 'month' && <MonthExport allowed={allowed} onClose={() => setModal(null)} />}
       {modal === 'import' && <ImportKassa allowed={allowed} categoryLabel={categoryLabel} onClose={() => setModal(null)} />}
       {modal === 'adjust' && <AdjustForm allowed={allowed} sources={sources} onClose={() => setModal(null)} />}
-      {modal && typeof modal === 'object' && <ExpenseDetail expense={modal} onClose={() => setModal(null)} />}
+      {modal && typeof modal === 'object' && <ExpenseDetail expense={modal} onClose={() => setModal(null)} onSaved={setModal} />}
     </>
   );
 }
@@ -528,72 +529,6 @@ function AdjustForm({ allowed, sources, onClose }: { allowed: Array<'cash' | 'ca
         </Field>
         <Alert tone="warn">Tuzatishni oʻchirib boʻlmaydi. Xato boʻlsa, teskari summali yangi tuzatish kiriting.</Alert>
       </div>
-    </Modal>
-  );
-}
-
-function ExpenseDetail({ expense, onClose }: { expense: Expense; onClose: () => void }) {
-  const { user } = useAuth();
-  const canVoid = can(user, 'expenses.void');
-  const { bump } = useLive();
-  const toast = useToast();
-  const [voiding, setVoiding] = useState(false);
-  const [reason, setReason] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function doVoid() {
-    if (reason.trim().length < 3) { setError('Sababini yozing'); return; }
-    setBusy(true);
-    try {
-      await api(`/expenses/${expense.id}/void`, { method: 'POST', body: { reason: reason.trim() } });
-      toast({ tone: 'success', title: 'Rasxod bekor qilindi' });
-      bump();
-      onClose();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const rows: Array<[string, string]> = [
-    ['Toifa', categoryLabel(expense.category)],
-    ['Hisob', methodLabel(expense.source)],
-    ['Vaqt', dateTime(expense.spent_at)],
-    ['Kiritgan', expense.created_by_name],
-    ['Izoh', expense.note || '—'],
-  ];
-  if (expense.voided_at) rows.push(['Bekor qilgan', expense.voided_by_name || '—'], ['Sabab', expense.void_reason || '—']);
-
-  return (
-    <Modal open onClose={() => !busy && onClose()} title="Rasxod" size="sm"
-      footer={voiding ? (
-        <><Button onClick={() => setVoiding(false)}>Ortga</Button><Button variant="danger" loading={busy} onClick={doVoid} icon={<Ban className="size-4" />}>Bekor qilishni tasdiqlash</Button></>
-      ) : (
-        <>
-          {!expense.voided_at && canVoid && <Button variant="ghost" className="text-danger hover:text-danger sm:mr-auto" onClick={() => setVoiding(true)} icon={<Ban className="size-4" />}>Bekor qilish</Button>}
-          <Button onClick={onClose} data-autofocus>Yopish</Button>
-        </>
-      )}>
-      <div className="mb-4 rounded-xl border border-line bg-surface-2 px-4 py-4 text-center">
-        <div className="text-xs text-ink-3">Summa</div>
-        <div className={cx('mt-1 text-[28px] font-semibold tracking-tight text-ink num', expense.voided_at && 'line-through opacity-60')}>{money(expense.amount)}</div>
-      </div>
-      {voiding ? (
-        <div className="space-y-3">
-          <Alert tone="warn">Bekor qilingan rasxod balansdan chiqariladi, lekin tarixda saqlanadi.</Alert>
-          <Field label="Sabab" required error={error || undefined}>
-            <Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Masalan: ikki marta yozilgan" invalid={Boolean(error)} />
-          </Field>
-        </div>
-      ) : (
-        <dl className="divide-y divide-line">
-          {rows.map(([k, v]) => (
-            <div key={k} className="flex items-start justify-between gap-4 py-2.5 text-sm"><dt className="text-ink-3">{k}</dt><dd className="text-right text-ink">{v}</dd></div>
-          ))}
-        </dl>
-      )}
     </Modal>
   );
 }

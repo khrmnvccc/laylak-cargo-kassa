@@ -1691,7 +1691,7 @@ route('GET', '/balance', 'kassa', async (ctx) => {
       [date, allowed, ctx.view],
     ),
     query(
-      `SELECT id, amount, source, category, note, spent_at, created_by_name, voided_at, voided_by_name, void_reason
+      `SELECT id, amount, source, category, note, spent_at, created_by_name, voided_at, voided_by_name, void_reason, edited_at, edited_by_name
          FROM expenses WHERE spent_at >= ${start} AND spent_at < ${end} AND source = ANY($2::text[]) AND ${inBranch('branch_id', 3)} ORDER BY spent_at DESC`,
       [date, allowed, ctx.view],
     ),
@@ -2014,6 +2014,75 @@ route('POST', '/expenses/:id/void', 'kassa', async (ctx) => {
     kassa: expense.source === 'card' ? '2-kassa (karta)' : '1-kassa (naqd)', kim: ctx.user!.full_name, sabab: reason,
   }).then((text) => notify(text, 'expenseVoid')));
   return { expense };
+});
+
+/**
+ * Fixes an expense written wrong (sum, which kassa, category, note) instead of cancelling and writing it again.
+ * Balances are worked out from the expenses, so both kassas follow at once. Whoever may cancel an expense may edit it,
+ * and only in the kassas opened to them (the old one and the new one).
+ */
+route('PATCH', '/expenses/:id', 'kassa', async (ctx) => {
+  need(ctx.user!, 'expenses.void');
+  if (!/^[0-9a-f-]{36}$/i.test(ctx.params.id)) throw new HttpError(404, 'Rasxod topilmadi');
+  const b = ctx.body || {};
+  const errors: Record<string, string> = {};
+  const next: { amount?: number; source?: 'cash' | 'card'; category?: string; note?: string } = {};
+  if (b.amount !== undefined) {
+    const amount = Number(b.amount);
+    if (!Number.isInteger(amount) || amount <= 0) errors.amount = 'Summa musbat butun son bo‘lishi kerak';
+    else if (amount > 10_000_000_000) errors.amount = 'Summa juda katta';
+    else next.amount = amount;
+  }
+  if (b.source !== undefined) {
+    if (b.source !== 'cash' && b.source !== 'card') errors.source = 'Qaysi hisobdan to‘langanini tanlang';
+    else { allowedSource(ctx.user!, b.source, errors); next.source = b.source; }
+  }
+  if (b.category !== undefined) {
+    if (!EXPENSE_CATEGORIES.includes(b.category)) errors.category = 'Toifani tanlang';
+    else next.category = b.category;
+  }
+  if (b.note !== undefined) next.note = str(b.note, 300);
+  if (Object.keys(errors).length) return { status: 400, body: { error: 'Ma’lumotlarni tekshiring', fields: errors } };
+
+  const kassaName = (s: string) => (s === 'card' ? '2-kassa (karta)' : '1-kassa (naqd)');
+  const result = await transaction(async (db) => {
+    const found = await db.query(
+      `SELECT id, amount, source, category, note, voided_at FROM expenses
+        WHERE id = $1 AND source = ANY($2::text[]) AND ${inBranch('branch_id', 3)} FOR UPDATE`,
+      [ctx.params.id, kassaSources(ctx.user!.permissions), ctx.view],
+    );
+    const old = found.rows[0];
+    if (!old) throw new HttpError(404, 'Rasxod topilmadi');
+    if (old.voided_at) throw new HttpError(400, 'Bekor qilingan rasxodni tahrirlab boʻlmaydi');
+    const category = next.category ?? old.category;
+    const note = next.note ?? old.note ?? '';
+    if (category === 'boshqa' && note.length < 3) {
+      return { error: { status: 400, body: { error: 'Ma’lumotlarni tekshiring', fields: { note: '“Boshqa” uchun izoh yozing' } } } };
+    }
+    const changes: Array<{ field: string; label: string; from: string; to: string }> = [];
+    if (next.source !== undefined && next.source !== old.source) changes.push({ field: 'source', label: 'Kassa', from: kassaName(old.source), to: kassaName(next.source) });
+    if (next.amount !== undefined && next.amount !== Number(old.amount)) changes.push({ field: 'amount', label: 'Summa', from: som(Number(old.amount)), to: som(next.amount) });
+    if (next.category !== undefined && next.category !== old.category) changes.push({ field: 'category', label: 'Turkum', from: EXPENSE_LABELS[old.category] ?? old.category, to: EXPENSE_LABELS[next.category] ?? next.category });
+    if (next.note !== undefined && next.note !== (old.note || '')) changes.push({ field: 'note', label: 'Izoh', from: old.note || '—', to: next.note || '—' });
+    if (!changes.length) return { changes, expense: null };
+    const updated = await db.query(
+      `UPDATE expenses SET amount = $2, source = $3, category = $4, note = NULLIF($5, ''), edited_at = NOW(), edited_by_name = $6
+        WHERE id = $1
+        RETURNING id, amount, source, category, note, spent_at, created_by_name, voided_at, voided_by_name, void_reason, edited_at, edited_by_name`,
+      [ctx.params.id, next.amount ?? old.amount, next.source ?? old.source, category, note, ctx.user!.full_name],
+    );
+    await audit(db, ctx.user, 'expense_edit', 'expense', ctx.params.id, { changes: changes.map(({ field, from, to }) => ({ field, from, to })) });
+    return { changes, expense: updated.rows[0] };
+  });
+  if ('error' in result) return result.error!;
+  if (!result.expense) return { expense: null, changed: [] };
+  const e = result.expense;
+  background(messageText('expenseEdit', {
+    turkum: EXPENSE_LABELS[e.category] ?? e.category, summa: som(Number(e.amount)), kassa: kassaName(e.source),
+    ozgarish: result.changes.map((c) => `${c.label}: ${c.from} → ${c.to}`).join('\n'),
+    kim: ctx.user!.full_name, vaqt: tashkentTime(e.spent_at),
+  }).then((text) => notify(text, 'expenseEdit')));
+  return { expense: e, changed: result.changes.map((c) => c.field) };
 });
 
 route('POST', '/adjustments', 'kassa', async (ctx) => {
