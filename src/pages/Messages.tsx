@@ -6,7 +6,7 @@ import { addDays, formatDate, todayTashkent } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import { useApi } from '../lib/live';
 import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, Input, PageHeader, useToast } from '../components/ui';
-import { DateTimePicker, MonthPicker, TimePicker, monthName } from '../components/Pickers';
+import { DatePicker, DateTimePicker, MonthPicker, TimePicker, monthName } from '../components/Pickers';
 import TelegramTemplates, { type LinkedPerson } from '../components/TelegramTemplates';
 import Broadcasts from '../components/Broadcasts';
 import { useLive } from '../lib/live';
@@ -97,33 +97,50 @@ function ReportCard({ reportTime, setOverride }: { reportTime: string; setOverri
   );
 }
 
-/** The monthly report: comes by itself on the last day of every month at 18:00; the owner can also send any month now. */
-interface MonthlyDate { month: string; at: string; custom: boolean; defaultAt: string; sentAt?: string | null }
+/** The monthly report: comes by itself on the last day of every month at 18:00; the owner can pick other days and send any time. */
+interface MonthlyDate { month: string; at: string; from: string; to: string; custom: boolean; defaultAt: string; defaultFrom: string; defaultTo: string; sentAt?: string | null }
 const atLabel = (at: string) => `${formatDate(at.slice(0, 10))}, ${at.slice(11, 16)}`;
 const prevMonthOf = (month: string) => addDays(`${month}-01`, -1).slice(0, 7);
+const lastDayOfMonth = (month: string) => addDays(`${addDays(`${month}-28`, 4).slice(0, 7)}-01`, -1);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function MonthlyCard() {
   const toast = useToast();
-  const thisMonth = todayTashkent().slice(0, 7);
+  const today = todayTashkent();
+  const thisMonth = today.slice(0, 7);
   const [month, setMonth] = useState(thisMonth);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const valid = /^\d{4}-\d{2}$/.test(month) && month <= thisMonth;
-  // When the report goes out: by default the month's last day at 18:00; the owner can move it (they close the month on different days).
+  // When the report goes out and which days it covers: by default the whole month, on its last day at 18:00.
+  // The owner can change both (they close the month on different days: 2-noyabr – 2-dekabr).
   const settable = month === thisMonth || month === prevMonthOf(thisMonth);
   const current = useApi<MonthlyDate>('/telegram/monthly-date', { month: thisMonth });
   const picked = useApi<MonthlyDate>('/telegram/monthly-date', { month });
+  const lastDay = lastDayOfMonth(month);
   const [at, setAt] = useState('');
+  const [from, setFrom] = useState(`${month}-01`);
+  const [to, setTo] = useState(lastDay);
   const [saving, setSaving] = useState(false);
-  useEffect(() => { if (picked.data?.month === month) setAt(picked.data.at); }, [picked.data, month]);
-  const lastDay = addDays(`${addDays(`${month}-28`, 4).slice(0, 7)}-01`, -1);
-  const atValid = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at) && at.slice(0, 10) >= `${month}-01` && at.slice(0, 10) <= addDays(lastDay, 15);
-  const saveDate = async (value: string | null) => {
+  useEffect(() => { setFrom(`${month}-01`); setTo(lastDayOfMonth(month)); }, [month]);
+  useEffect(() => {
+    if (picked.data?.month !== month) return;
+    setAt(picked.data.at);
+    if (settable) { setFrom(picked.data.from); setTo(picked.data.to); }
+  }, [picked.data, month]);
+  const minDay = `${prevMonthOf(month)}-01`;
+  // The report can't go before its last day: moving "Gacha" later moves the sending day with it.
+  const pickTo = (d: string) => { setTo(d); setAt((v) => (v && v.slice(0, 10) < d ? `${d}T${v.slice(11, 16) || '18:00'}` : v)); };
+  const maxDay = addDays(lastDay, 15);
+  const rangeValid = DAY_RE.test(from) && DAY_RE.test(to) && from <= to && from >= minDay && to <= maxDay && to >= `${month}-01`;
+  const atValid = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(at) && at.slice(0, 10) >= `${month}-01` && at.slice(0, 10) <= maxDay && at.slice(0, 10) >= to;
+  const changed = picked.data ? at !== picked.data.at || from !== picked.data.from || to !== picked.data.to : false;
+  const save = async (reset: boolean) => {
     setError(null);
     setSaving(true);
     try {
-      const r = await api<MonthlyDate>('/telegram/monthly-date', { method: 'PUT', body: { month, at: value } });
-      setAt(r.at);
+      const r = await api<MonthlyDate>('/telegram/monthly-date', { method: 'PUT', body: reset ? { month, at: null } : { month, at, from, to } });
+      setAt(r.at); setFrom(r.from); setTo(r.to);
       picked.reload();
       current.reload();
       toast({ tone: 'success', title: `${monthName(month)} hisoboti ${atLabel(r.at)} da yuboriladi` });
@@ -137,8 +154,8 @@ function MonthlyCard() {
     setError(null);
     setBusy(true);
     try {
-      await api('/telegram/send-monthly', { method: 'POST', body: { month } });
-      toast({ tone: 'success', title: 'Oylik hisobot Telegramga yuborildi' });
+      await api('/telegram/send-monthly', { method: 'POST', body: { month, from, to } });
+      toast({ tone: 'success', title: 'Hisobot Telegramga yuborildi' });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -148,26 +165,34 @@ function MonthlyCard() {
   const badge = current.data ? (current.data.custom ? atLabel(current.data.at) : `Oy oxiri · ${current.data.at.slice(11, 16)}`) : 'Oy oxiri · 18:00';
   return (
     <Card>
-      <CardHeader title="Oylik hisobot" subtitle="Oy boʻyicha hamma tushum va rasxodlar, izohlari bilan. Oʻzi keladigan kunni har oy uchun oʻzingiz belgilaysiz; kimga borishini pastda, “Oylik hisobot” xabarida belgilaysiz"
+      <CardHeader title="Oylik hisobot" subtitle="Tanlangan kunlardagi hamma tushum va rasxodlar, izohlari bilan. Qaysi kunlar va qachon oʻzi kelishini har oy uchun oʻzingiz belgilaysiz; kimga borishini pastda, “Oylik hisobot” xabarida belgilaysiz"
         action={<Badge tone="success"><CalendarRange className="size-3.5" />{badge}</Badge>} />
       <div className="flex flex-wrap items-end gap-3 text-sm">
-        <Field label="Qaysi oy" htmlFor="monthly-month" hint="Shu oy tanlansa, bugungacha boʻlgani yuboriladi">
+        <Field label="Qaysi oy" htmlFor="monthly-month">
           <MonthPicker id="monthly-month" max={thisMonth} value={month} onChange={setMonth} className="w-48" />
         </Field>
-        <Button variant="primary" icon={<Send className="size-4" />} loading={busy} disabled={!valid} onClick={sendNow}>Hozir yuborish</Button>
+        <Field label="Dan" htmlFor="monthly-from">
+          <DatePicker id="monthly-from" value={from} min={minDay} max={to < maxDay ? to : maxDay} onChange={setFrom} invalid={!rangeValid} className="w-52" />
+        </Field>
+        <Field label="Gacha" htmlFor="monthly-to" hint="Bugundan keyingi kunlar hali boʻsh">
+          <DatePicker id="monthly-to" value={to} min={from > `${month}-01` ? from : `${month}-01`} max={maxDay} onChange={pickTo} invalid={!rangeValid} className="w-52" />
+        </Field>
+        <Button variant="primary" icon={<Send className="size-4" />} loading={busy} disabled={!valid || !rangeValid || from > today} onClick={sendNow}>Hozir yuborish</Button>
       </div>
       {settable && picked.data?.month === month && (
         <div className="mt-4 rounded-lg border border-line bg-surface-2/60 p-3 text-sm">
           <div className="font-medium text-ink">{monthName(month)} hisoboti qachon oʻzi kelsin</div>
           <p className="mt-0.5 text-xs text-ink-3">
-            Hozir: <span className="font-medium text-ink-2">{atLabel(picked.data.at)}</span>{picked.data.custom ? '' : ' (oy oxiri)'}.
-            {' '}Oyni qaysi kuni yopsangiz, oʻsha kun va soatni tanlang: hisobot butun oy boʻyicha keladi.
+            Hozir: <span className="font-medium text-ink-2">{atLabel(picked.data.at)}</span>{picked.data.custom ? '' : ' (oy oxiri)'},
+            {' '}<span className="font-medium text-ink-2">{formatDate(picked.data.from)} – {formatDate(picked.data.to)}</span> kunlari uchun.
+            {' '}Yuqorida kunlarni, bu yerda yuborish vaqtini tanlab, Saqlashni bosing.
           </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <DateTimePicker id="monthly-at" value={at} min={`${month}-01`} max={`${addDays(lastDay, 15)}T23:59`} onChange={setAt} invalid={Boolean(at) && !atValid} />
-            <Button variant="primary" loading={saving} disabled={!atValid || at === picked.data.at} onClick={() => saveDate(at)}>Saqlash</Button>
-            {picked.data.custom && <Button variant="ghost" disabled={saving} onClick={() => saveDate(null)}>Oy oxiriga qaytarish</Button>}
+            <DateTimePicker id="monthly-at" value={at} min={to > `${month}-01` ? to : `${month}-01`} max={`${maxDay}T23:59`} onChange={setAt} invalid={Boolean(at) && !atValid} />
+            <Button variant="primary" loading={saving} disabled={!atValid || !rangeValid || !changed} onClick={() => save(false)}>Saqlash</Button>
+            {picked.data.custom && <Button variant="ghost" disabled={saving} onClick={() => save(true)}>Oy boʻyicha qaytarish</Button>}
           </div>
+          {at && !atValid && DAY_RE.test(to) && at.slice(0, 10) < to && <p className="mt-1.5 text-xs text-danger">Yuborish vaqti “Gacha” kunidan oldin boʻlmasin.</p>}
         </div>
       )}
       {error && <div className="mt-3"><Alert>{error}</Alert></div>}

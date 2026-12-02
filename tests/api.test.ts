@@ -975,8 +975,27 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.deepEqual([closed.body.monthly.sent, closed.body.monthly.month], [true, '2026-12'], JSON.stringify(closed.body));
     assert.ok(sent.some((x) => x.method === 'sendMessage' && /Dekabr 2026 yakuni[\s\S]*1–31 dekabr/.test(x.body.text)), JSON.stringify(sent.map((x) => x.body.text)));
     assert.equal((await cron('Bearer cron-test')).body.monthly.reason, 'already-sent');
+    // Other days than the whole month: 2-dekabr – 2-yanvar, sent that day at 12:00.
+    assert.equal((await owner.call('PUT', '/telegram/monthly-date', { month: '2026-12', at: '2027-01-02T12:00', from: '2027-01-03', to: '2027-01-02' })).status, 400, 'from after to');
+    assert.equal((await owner.call('PUT', '/telegram/monthly-date', { month: '2026-12', at: '2027-01-01T12:00', from: '2026-12-02', to: '2027-01-02' })).status, 400, 'sent before the days end');
+    assert.equal((await owner.call('PUT', '/telegram/monthly-date', { month: '2026-12', at: '2027-01-02T12:00', from: '2026-10-02', to: '2027-01-02' })).status, 400, 'too far back');
+    const ranged = await owner.call('PUT', '/telegram/monthly-date', { month: '2026-12', at: '2027-01-02T12:00', from: '2026-12-02', to: '2027-01-02' });
+    assert.equal(ranged.status, 200, JSON.stringify(ranged.body));
+    assert.deepEqual([ranged.body.from, ranged.body.to, ranged.body.custom], ['2026-12-02', '2027-01-02', true]);
+    Date.now = () => Date.parse('2027-01-02T07:05:00Z'); // 12:05 in Tashkent
+    sent.length = 0;
+    const rangedSent = await cron('Bearer cron-test');
+    assert.equal(rangedSent.body.monthly.sent, true, JSON.stringify(rangedSent.body));
+    assert.ok(sent.some((x) => x.method === 'sendMessage' && /Dekabr 2026 yakuni[\s\S]*2-dekabr – 2-yanvar 2027/.test(x.body.text)), JSON.stringify(sent.map((x) => x.body.text)));
+    // "Hozir yuborish" for any days too.
+    sent.length = 0;
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2026-12', from: '2026-12-05', to: '2026-12-20' })).status, 200);
+    await backgroundSettled();
+    assert.ok(sent.some((x) => x.method === 'sendMessage' && /5–20 dekabr/.test(x.body.text)));
+    assert.equal((await owner.call('POST', '/telegram/send-monthly', { month: '2026-12', from: '2026-12-20', to: '2026-12-05' })).status, 400);
     // Back to the month's end: nothing more for December.
-    assert.equal((await owner.call('PUT', '/telegram/monthly-date', { month: '2026-12', at: null })).body.custom, false);
+    const reset = await owner.call('PUT', '/telegram/monthly-date', { month: '2026-12', at: null });
+    assert.deepEqual([reset.body.custom, reset.body.from, reset.body.to], [false, '2026-12-01', '2026-12-31']);
   } finally {
     globalThis.fetch = realFetch;
     Date.now = realNow;

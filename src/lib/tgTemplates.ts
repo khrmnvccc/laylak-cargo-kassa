@@ -141,10 +141,10 @@ export const TEMPLATES: TemplateDef[] = [
     text: '📊 *Laylak Cargo · {{sana}}*\n\n💰 Jami: *{{jami}}* ({{soni}} ta toʻlov, {{mijozlar}} mijoz)\n{{turlar}}\n💸 Rasxod: {{rasxod}}\n⚠️ Bekor qilingan: {{bekor}}\n🏦 Kun oxiridagi qoldiq: naqd {{qoldiq_naqd}}, karta {{qoldiq_karta}}',
   },
   {
-    key: 'monthlyReport', group: 'hisobot', groupChat: true, title: 'Oylik hisobot', hint: 'Har oyning oxirgi kuni 18:00 da',
+    key: 'monthlyReport', group: 'hisobot', groupChat: true, title: 'Oylik hisobot', hint: 'Har oyning oxirgi kuni 18:00 da yoki siz tanlagan kun',
     vars: [
       { name: 'oy', label: 'Oy', sample: 'Noyabr 2026' },
-      { name: 'davr', label: 'Kunlar', sample: '1–30 noyabr' },
+      { name: 'davr', label: 'Kunlar', sample: '2-noyabr – 2-dekabr' },
       { name: 'jami', label: 'Umumiy tushum', sample: '81 643 440 soʻm' },
       { name: 'soni', label: 'Toʻlovlar soni', sample: '1 284' },
       { name: 'turlar', label: 'Tushum turlari', sample: '   Naqd: 17 046 300 soʻm\n   Karta: 64 597 140 soʻm' },

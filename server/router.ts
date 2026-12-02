@@ -2531,10 +2531,21 @@ export function expenseNote(note: string | null, amount: number, label: string):
   return text[0].toUpperCase() + text.slice(1);
 }
 
-/** The month's summary, from its 1st to its last day (or to today, for the month still running). Null when switched off. */
-async function monthlyReportText(month: string): Promise<string | null> {
-  const from = `${month}-01`;
-  const last = lastDayOf(month);
+/** 'From–to' in words: "1–30 noyabr", or "2-noyabr – 2-dekabr" when the days cross a month. */
+export function periodLabel(from: string, to: string): string {
+  const day = (d: string) => Number(d.slice(8));
+  const mon = (d: string) => MONTHS[Number(d.slice(5, 7)) - 1];
+  if (from.slice(0, 7) === to.slice(0, 7)) return from === to ? `${day(from)}-${mon(from)}` : `${day(from)}–${day(to)} ${mon(to)}`;
+  return `${day(from)}-${mon(from)} – ${day(to)}-${mon(to)}${from.slice(0, 4) === to.slice(0, 4) ? '' : ` ${to.slice(0, 4)}`}`;
+}
+
+/**
+ * The month's summary: by default from its 1st to its last day (or to today, for the month still running);
+ * the owner can pick other days (they close a month on different days: 2-noyabr – 2-dekabr). Null when switched off.
+ */
+async function monthlyReportText(month: string, range?: { from: string; to: string }): Promise<string | null> {
+  const from = range?.from ?? `${month}-01`;
+  const last = range?.to ?? lastDayOf(month);
   const today = todayTashkent();
   const to = last < today ? last : today;
   const start = `($1::date)::timestamp AT TIME ZONE '${TZ}'`;
@@ -2586,10 +2597,9 @@ async function monthlyReportText(month: string): Promise<string | null> {
   const cash = sumOf('cash');
   const card = sumOf('card');
   const bal = Object.fromEntries(balance.map((b: any) => [b.source, b.closing]));
-  const monthName = MONTHS[Number(month.slice(5, 7)) - 1];
   return messageText('monthlyReport', {
     oy: monthLabel(month),
-    davr: `${Number(from.slice(8))}–${Number(to.slice(8))} ${monthName}`,
+    davr: periodLabel(from, to),
     jami: som(totals.total), soni: String(totals.count),
     turlar: ['cash', 'card', 'yandex', 'pochta'].filter((m) => Number(totals[m])).map((m) => `   ${METHOD_LABEL[m]}: ${som(totals[m])}`).join('\n'),
     filiallar: byBranch.length ? byBranch.map((b) => `   🏢 ${branches.find((x) => x.id === b.branch_id)?.name ?? `Filial ${b.branch_id}`}: ${som(b.total)}`).join('\n') : '',
@@ -2605,9 +2615,9 @@ async function monthlyReportText(month: string): Promise<string | null> {
  * Sends one month's summary to wherever the owner set it to go (their chat, the group, staff).
  * 'off' when the owner switched the message off, 'nobody' when no chat is picked for it.
  */
-async function sendMonthlyReport(month: string): Promise<'sent' | 'off' | 'nobody'> {
+async function sendMonthlyReport(month: string, range?: { from: string; to: string }): Promise<'sent' | 'off' | 'nobody'> {
   if (!(await getTelegram())?.chatId) throw new HttpError(400, 'Telegram ulanmagan');
-  const text = await monthlyReportText(month);
+  const text = await monthlyReportText(month, range);
   if (!text) return 'off';
   return (await sendReport(text, 'monthlyReport')) ? 'sent' : 'nobody';
 }
@@ -2627,12 +2637,18 @@ const tashkentNowLocal = () => new Date(Date.now() + 5 * 3600_000).toISOString()
  * When each month's report goes out. By default on its last day at 18:00; the owner can pick another day and time
  * for a month (they close the month on different days, sometimes a few days into the next one).
  */
-async function monthlyDates(): Promise<Record<string, string>> {
+interface MonthlyPlan { at?: string; from?: string; to?: string }
+async function monthlyDates(): Promise<Record<string, MonthlyPlan>> {
   const rows = await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'monthly_report_dates'`);
   const dates = rows[0]?.value?.dates;
-  return dates && typeof dates === 'object' ? dates : {};
+  if (!dates || typeof dates !== 'object') return {};
+  // Before the days could be picked, a month held only its time as a string.
+  return Object.fromEntries(Object.entries(dates).map(([m, v]) => [m, typeof v === 'string' ? { at: v } : (v as MonthlyPlan)]));
 }
-const monthlyDueAt = (month: string, dates: Record<string, string>) => dates[month] || `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`;
+const monthlyDueAt = (month: string, dates: Record<string, MonthlyPlan>) => dates[month]?.at || `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`;
+/** Which days a month's report covers: the owner's pick, or the whole month. */
+const monthlyRange = (month: string, dates: Record<string, MonthlyPlan>) => ({ from: dates[month]?.from || `${month}-01`, to: dates[month]?.to || monthLastDay(month) });
+const monthlyCustom = (month: string, dates: Record<string, MonthlyPlan>) => Boolean(dates[month]?.at || dates[month]?.from || dates[month]?.to);
 
 /** Which time each month was last sent for: { sent: { 'YYYY-MM': 'YYYY-MM-DDTHH:MM' } } (the old { month } is read too). */
 async function monthlySent(): Promise<Record<string, string>> {
@@ -2659,7 +2675,7 @@ async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string;
     if (sent[month] === due) { if (now >= due && reason === 'not-due' && now.slice(0, 10) <= addDays(due.slice(0, 10), 2)) reason = 'already-sent'; continue; }
     if (now < due) { if (due.slice(0, 10) === now.slice(0, 10)) reason = 'early'; continue; }
     // A missed default time is caught up within two days (the site was not reachable); never weeks later.
-    if (!dates[month] && now.slice(0, 10) > addDays(due.slice(0, 10), 2)) continue;
+    if (!dates[month]?.at && now.slice(0, 10) > addDays(due.slice(0, 10), 2)) continue;
     const key = `${month}@${due}`;
     if (monthlySentFor === key) { reason = 'already-sent'; continue; }
     const next = { ...sent, [month]: due };
@@ -2674,7 +2690,7 @@ async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string;
     monthlySentFor = key;
     if (!claimed.length) { reason = 'already-sent'; continue; }
     try {
-      const result = await sendMonthlyReport(month);
+      const result = await sendMonthlyReport(month, monthlyRange(month, dates));
       return result === 'sent' ? { sent: true, month } : { sent: false, reason: result, month };
     } catch (error) {
       monthlySentFor = null;
@@ -2694,29 +2710,46 @@ route('GET', '/telegram/monthly-date', 'owner', async (ctx) => {
   if (!MONTH_RE.test(month)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
   const dates = await monthlyDates();
   const sent = await monthlySent();
-  return { month, at: monthlyDueAt(month, dates), custom: Boolean(dates[month]), defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`, sentAt: sent[month] ?? null };
+  return { ...monthlyPlanView(month, dates), sentAt: sent[month] ?? null };
 });
+function monthlyPlanView(month: string, dates: Record<string, MonthlyPlan>) {
+  return { month, at: monthlyDueAt(month, dates), ...monthlyRange(month, dates), custom: monthlyCustom(month, dates),
+    defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`, defaultFrom: `${month}-01`, defaultTo: monthLastDay(month) };
+}
+/** The days a month's report may cover: from the month before's 1st to 15 days after the month ends, at most 62 days. */
+function checkRange(month: string, from: string, to: string) {
+  if (!DATE_RE.test(from) || !DATE_RE.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw new HttpError(400, 'Kunlarni toʻgʻri tanlang');
+  if (from > to) throw new HttpError(400, '“Dan” kuni “Gacha” kunidan keyin boʻlmasin');
+  if (from < `${prevMonth(month)}-01` || to > addDays(monthLastDay(month), 15)) throw new HttpError(400, 'Kunlar shu oy atrofida boʻlsin');
+  if (to < `${month}-01`) throw new HttpError(400, '“Gacha” kuni shu oyga yetib kelsin');
+  if ((Date.parse(to) - Date.parse(from)) / 86400_000 > 62) throw new HttpError(400, 'Davr koʻpi bilan 2 oy boʻlsin');
+}
 
 route('PUT', '/telegram/monthly-date', 'owner', async (ctx) => {
   const month = String(ctx.body?.month ?? '');
   const thisMonth = todayTashkent().slice(0, 7);
   if (!MONTH_RE.test(month) || month < prevMonth(thisMonth) || month > thisMonth) throw new HttpError(400, 'Faqat shu oy yoki oʻtgan oy uchun vaqt belgilanadi');
   const at = ctx.body?.at == null || ctx.body.at === '' ? null : String(ctx.body.at);
+  const from = ctx.body?.from ? String(ctx.body.from) : null;
+  const to = ctx.body?.to ? String(ctx.body.to) : null;
+  if (from || to) checkRange(month, from ?? `${month}-01`, to ?? monthLastDay(month));
+  if ((at ?? `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`).slice(0, 10) < (to ?? monthLastDay(month))) throw new HttpError(400, 'Hisobot davr tugamasdan oldin yuborilmaydi');
   if (at !== null) {
     if (!LOCAL_AT_RE.test(at) || Number.isNaN(Date.parse(`${at}:00Z`))) throw new HttpError(400, 'Sana va vaqtni toʻgʻri tanlang');
     if (at.slice(0, 10) < `${month}-01`) throw new HttpError(400, 'Hisobot oy boshlanmasdan oldin yuborilmaydi');
     if (at.slice(0, 10) > addDays(monthLastDay(month), 15)) throw new HttpError(400, 'Oy tugaganidan keyin koʻpi bilan 15 kun ichida boʻlsin');
   }
   const dates = await monthlyDates();
-  if (at) dates[month] = at; else delete dates[month];
+  const plan: MonthlyPlan = { ...(at ? { at } : {}), ...(from && from !== `${month}-01` ? { from } : {}), ...(to && to !== monthLastDay(month) ? { to } : {}) };
+  if (Object.keys(plan).length) dates[month] = plan; else delete dates[month];
   for (const m of Object.keys(dates)) if (m < prevMonth(thisMonth)) delete dates[m];
   await query(
     `INSERT INTO app_meta (key, value) VALUES ('monthly_report_dates', $1::jsonb)
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
     [JSON.stringify({ dates })],
   );
-  await audit(null, ctx.user, 'monthly_date_set', 'telegram', null, { month, at });
-  return { month, at: monthlyDueAt(month, dates), custom: Boolean(dates[month]), defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}` };
+  await audit(null, ctx.user, 'monthly_date_set', 'telegram', null, { month, at, from, to });
+  return monthlyPlanView(month, dates);
 });
 
 // "Hozir yuborish": the owner sends a month's report whenever they like (this month so far, or an earlier one).
@@ -2724,10 +2757,13 @@ route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
   const today = todayTashkent();
   const month = String(ctx.body?.month ?? today.slice(0, 7)).trim();
   if (!MONTH_RE.test(month) || month > today.slice(0, 7)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
-  const result = await sendMonthlyReport(month);
+  // Other days than the whole month: "2-noyabr – 2-dekabr".
+  const range = ctx.body?.from || ctx.body?.to ? { from: String(ctx.body.from ?? `${month}-01`), to: String(ctx.body.to ?? monthLastDay(month)) } : undefined;
+  if (range) { checkRange(month, range.from, range.to); if (range.from > today) throw new HttpError(400, 'Bu kunlar hali kelmagan'); }
+  const result = await sendMonthlyReport(month, range);
   if (result === 'off') throw new HttpError(400, 'Oylik hisobot oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
   if (result === 'nobody') throw new HttpError(400, 'Oylik hisobot hech kimga belgilanmagan. Pastda “Qayerga boradi” ni tanlang');
-  await audit(null, ctx.user, 'telegram_monthly_send', 'telegram', null, { month });
+  await audit(null, ctx.user, 'telegram_monthly_send', 'telegram', null, { month, ...range });
   return { ok: true, month };
 });
 
