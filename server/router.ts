@@ -222,7 +222,8 @@ async function audit(db: { query: pg.PoolClient['query'] } | null, user: AuthUse
 
 const PAYMENT_COLUMNS = `p.id, p.client_code, COALESCE(p.client_name, c.full_name) AS client_name, p.amount, p.method, p.note,
   p.paid_at, p.created_by, p.created_by_name, p.created_at, p.voided_at, p.voided_by_name, p.void_reason,
-  (p.legacy_id IS NOT NULL) AS is_legacy, c.phone AS client_phone, p.trips, p.branch_id::int AS branch_id`;
+  (p.legacy_id IS NOT NULL) AS is_legacy, c.phone AS client_phone, p.trips, p.branch_id::int AS branch_id,
+  p.edited_at, p.edited_by_name`;
 
 async function totalsFor(from: string, to: string, view: number[]) {
   const rows = await query(
@@ -1135,6 +1136,94 @@ route('POST', '/payments/:id/void', 'payments.void', async (ctx) => {
     mijoz: payment.client_code, summa: som(payment.amount), turi: METHOD_LABEL[payment.method] || payment.method, kim: ctx.user!.full_name, sabab: reason,
   }).then((text) => notify(text, 'paymentVoid')));
   return { payment };
+});
+
+/**
+ * Fixes a payment that was entered wrong (most often Naqd instead of Karta) without cancelling it and entering it again.
+ * Kassa balances and reports are worked out from the payments themselves, so they follow the change at once.
+ * Whoever may cancel a payment may also edit it; the Telegram message lists each field as "was → now".
+ */
+route('PATCH', '/payments/:id', 'payments.void', async (ctx) => {
+  if (!/^[0-9a-f-]{36}$/i.test(ctx.params.id)) throw new HttpError(404, 'Operatsiya topilmadi');
+  const b = ctx.body || {};
+  const errors: Record<string, string> = {};
+  const next: { clientCode?: string; amount?: number; method?: string; note?: string; trips?: number | null } = {};
+  if (b.clientCode !== undefined) {
+    const code = str(b.clientCode, 40).toUpperCase().replace(/\s+/g, '');
+    if (!code) errors.clientCode = 'Mijoz ID raqamini kiriting';
+    else if (!/^[A-Z0-9-]{1,40}$/.test(code)) errors.clientCode = 'ID faqat harf, raqam va "-" dan iborat bo‘lsin';
+    else next.clientCode = code;
+  }
+  if (b.amount !== undefined) {
+    const amount = Number(b.amount);
+    if (!Number.isInteger(amount) || amount <= 0) errors.amount = 'Summa musbat butun son bo‘lishi kerak';
+    else if (amount > 10_000_000_000) errors.amount = 'Summa juda katta';
+    else next.amount = amount;
+  }
+  if (b.method !== undefined) {
+    if (!METHODS.includes(b.method)) errors.method = 'To‘lov turini tanlang';
+    else next.method = b.method;
+  }
+  if (b.note !== undefined) next.note = str(b.note, 500);
+  if (b.trips !== undefined) {
+    const trips = b.trips === null || b.trips === '' ? null : Number(b.trips);
+    if (trips !== null && (!Number.isInteger(trips) || trips < 0 || trips > 1000)) errors.trips = 'Reyslar soni notoʻgʻri';
+    else next.trips = trips;
+  }
+  if (Object.keys(errors).length) return { status: 400, body: { error: 'Ma’lumotlarni tekshiring', fields: errors } };
+
+  const result = await transaction(async (db) => {
+    const found = await db.query(
+      `SELECT id, client_code, amount, method, note, trips, branch_id::int AS branch_id, voided_at
+         FROM payments WHERE id = $1 AND ${inBranch('branch_id', 2)} FOR UPDATE`,
+      [ctx.params.id, ctx.view],
+    );
+    const old = found.rows[0];
+    if (!old) throw new HttpError(404, 'Operatsiya topilmadi');
+    if (old.voided_at) throw new HttpError(400, 'Bekor qilingan toʻlovni tahrirlab boʻlmaydi');
+    // A type the owner switched off can stay on an old payment, but nothing new may be moved onto it.
+    if (next.method && next.method !== old.method && !(await methodAllowed(next.method))) {
+      throw new HttpError(400, METHOD_OFF);
+    }
+    const changes: Array<{ field: string; label: string; from: string; to: string }> = [];
+    const oldNote = old.note || '';
+    if (next.clientCode !== undefined && next.clientCode !== old.client_code) changes.push({ field: 'clientCode', label: 'Mijoz ID', from: old.client_code, to: next.clientCode });
+    if (next.method !== undefined && next.method !== old.method) changes.push({ field: 'method', label: 'Toʻlov turi', from: METHOD_LABEL[old.method] || old.method, to: METHOD_LABEL[next.method] || next.method });
+    if (next.amount !== undefined && next.amount !== Number(old.amount)) changes.push({ field: 'amount', label: 'Summa', from: som(Number(old.amount)), to: som(next.amount) });
+    if (next.trips !== undefined && (next.trips ?? null) !== (old.trips ?? null)) changes.push({ field: 'trips', label: 'Reyslar soni', from: old.trips == null ? '—' : String(old.trips), to: next.trips == null ? '—' : String(next.trips) });
+    if (next.note !== undefined && next.note !== oldNote) changes.push({ field: 'note', label: 'Izoh', from: oldNote || '—', to: next.note || '—' });
+    if (!changes.length) return { changes, old, payment: null };
+    if (next.clientCode !== undefined && next.clientCode !== old.client_code) {
+      await db.query(`INSERT INTO clients (code) VALUES ($1) ON CONFLICT (code) DO NOTHING`, [next.clientCode]);
+    }
+    const has = (f: string) => changes.some((c) => c.field === f);
+    await db.query(
+      `UPDATE payments SET
+         client_code = CASE WHEN $2 THEN $3 ELSE client_code END,
+         client_name = CASE WHEN $2 THEN NULL ELSE client_name END,
+         method = CASE WHEN $4 THEN $5 ELSE method END,
+         amount = CASE WHEN $6 THEN $7::bigint ELSE amount END,
+         trips = CASE WHEN $8 THEN $9::int ELSE trips END,
+         note = CASE WHEN $10 THEN NULLIF($11, '') ELSE note END,
+         edited_at = NOW(), edited_by_name = $12, updated_at = NOW()
+       WHERE id = $1`,
+      [ctx.params.id, has('clientCode'), next.clientCode ?? null, has('method'), next.method ?? null, has('amount'), next.amount ?? null,
+        has('trips'), next.trips ?? null, has('note'), next.note ?? '', ctx.user!.full_name],
+    );
+    await audit(db, ctx.user, 'payment_edit', 'payment', ctx.params.id, { changes: changes.map(({ field, from, to }) => ({ field, from, to })) });
+    const full = await db.query(`SELECT ${PAYMENT_COLUMNS} FROM payments p LEFT JOIN clients c ON c.code = p.client_code WHERE p.id = $1`, [ctx.params.id]);
+    return { changes, old, payment: full.rows[0] };
+  });
+  if (!result.payment) return { payment: null, changed: [] };
+  const p = result.payment;
+  const branches = await allBranches();
+  const branch = branches.length > 1 ? branches.find((x) => x.id === p.branch_id)?.name : undefined;
+  background(messageText('paymentEdit', {
+    mijoz: `${p.client_code}${p.client_name ? ` · ${p.client_name}` : ''}`, summa: som(Number(p.amount)), turi: METHOD_LABEL[p.method] || p.method,
+    ozgarish: result.changes.map((c) => `${c.label}: ${c.from} → ${c.to}`).join('\n'),
+    kim: branch ? `${ctx.user!.full_name} · ${branch}` : ctx.user!.full_name, vaqt: tashkentTime(p.paid_at),
+  }).then((text) => notify(text, 'paymentEdit')));
+  return { payment: p, changed: result.changes.map((c) => c.field) };
 });
 
 // ---------- reports ----------

@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Ban, ChevronRight, Printer } from 'lucide-react';
+import { Ban, ChevronRight, PencilLine, Printer } from 'lucide-react';
 import { printPaymentLabel } from '../lib/print';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useLive } from '../lib/live';
-import { dateTime, methodColor, methodLabel, money, relativeDay } from '../lib/format';
+import { dateTime, groupDigits, methodColor, methodLabel, money, relativeDay } from '../lib/format';
+import { useEntryMethods } from '../lib/methods';
 import { href } from '../lib/router';
 import type { Payment } from '../lib/types';
-import { Alert, Avatar, Badge, Button, Field, MethodBadge, Modal, Textarea, cx, td, th, useToast } from './ui';
+import { Alert, Avatar, Badge, Button, Field, Input, MethodBadge, Modal, Textarea, cx, td, th, useToast } from './ui';
 import { can } from '../lib/perms';
 
 export function PaymentsTable({ items, showDate = true, compact = false, list = false, openId, onOpened }: {
@@ -88,21 +89,58 @@ export function PaymentsTable({ items, showDate = true, compact = false, list = 
         ))}
       </ul>
 
-      <PaymentDetail payment={selected} onClose={() => setSelected(null)} />
+      <PaymentDetail payment={selected} onClose={() => setSelected(null)} onSaved={setSelected} />
     </>
   );
 }
 
-function PaymentDetail({ payment, onClose }: { payment: Payment | null; onClose: () => void }) {
+function PaymentDetail({ payment, onClose, onSaved }: { payment: Payment | null; onClose: () => void; onSaved: (p: Payment) => void }) {
   const { user } = useAuth();
   const { bump } = useLive();
   const toast = useToast();
+  const cardMethods = useEntryMethods();
   const [voiding, setVoiding] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({ clientCode: '', amount: '', method: 'cash', trips: '', note: '' });
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const close = () => { setVoiding(false); setReason(''); setError(null); onClose(); };
+  const close = () => { setVoiding(false); setEditing(false); setFieldErrors({}); setReason(''); setError(null); onClose(); };
+
+  function startEdit() {
+    if (!payment) return;
+    setForm({
+      clientCode: payment.client_code, amount: groupDigits(payment.amount), method: payment.method,
+      trips: payment.trips == null ? '' : String(payment.trips), note: payment.note || '',
+    });
+    setFieldErrors({}); setError(null); setEditing(true);
+  }
+
+  async function doEdit() {
+    if (!payment) return;
+    setBusy(true); setError(null); setFieldErrors({});
+    try {
+      const res = await api<{ payment: Payment | null; changed: string[] }>(`/payments/${payment.id}`, {
+        method: 'PATCH',
+        body: {
+          clientCode: form.clientCode, amount: Number(form.amount.replace(/\D/g, '')) || 0, method: form.method,
+          trips: form.trips === '' ? null : Number(form.trips), note: form.note,
+        },
+      });
+      if (!res.payment) { toast({ tone: 'success', title: 'Hech narsa oʻzgarmadi' }); setEditing(false); return; }
+      toast({ tone: 'success', title: 'Toʻlov tahrirlandi', description: `${res.payment.client_code} · ${money(res.payment.amount)} · ${methodLabel(res.payment.method)}` });
+      bump();
+      setEditing(false);
+      onSaved(res.payment);
+    } catch (e) {
+      if (e instanceof ApiError && e.fields) setFieldErrors(e.fields);
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function doVoid() {
     if (!payment) return;
@@ -130,6 +168,7 @@ function PaymentDetail({ payment, onClose }: { payment: Payment | null; onClose:
     ['Kiritgan ishchi', payment.created_by_name],
     ['Izoh', payment.note || '—'],
   ];
+  if (payment.edited_at) rows.push(['Tahrirlagan', `${payment.edited_by_name || '—'}, ${dateTime(payment.edited_at)}`]);
   if (payment.is_legacy) rows.push(['Manba', payment.created_by_name === 'Excel hisobot' ? 'Excel hisobotdan yuklangan' : 'Eski tizimdan koʻchirilgan']);
   if (payment.voided_at) {
     rows.push(['Bekor qilgan', `${payment.voided_by_name || '—'}, ${dateTime(payment.voided_at)}`]);
@@ -139,7 +178,12 @@ function PaymentDetail({ payment, onClose }: { payment: Payment | null; onClose:
   return (
     <Modal open onClose={close} title="Operatsiya tafsilotlari"
       footer={
-        voiding ? (
+        editing ? (
+          <>
+            <Button onClick={() => setEditing(false)}>Ortga</Button>
+            <Button variant="primary" loading={busy} onClick={doEdit} icon={<PencilLine className="size-4" />}>Saqlash</Button>
+          </>
+        ) : voiding ? (
           <>
             <Button onClick={() => setVoiding(false)}>Ortga</Button>
             <Button variant="danger" loading={busy} onClick={doVoid} icon={<Ban className="size-4" />}>Bekor qilishni tasdiqlash</Button>
@@ -148,6 +192,9 @@ function PaymentDetail({ payment, onClose }: { payment: Payment | null; onClose:
           <>
             {can(user, 'payments.void') && !payment.voided_at && (
               <Button variant="ghost" className="text-danger hover:text-danger sm:mr-auto" onClick={() => setVoiding(true)} icon={<Ban className="size-4" />}>Bekor qilish</Button>
+            )}
+            {can(user, 'payments.void') && !payment.voided_at && (
+              <Button icon={<PencilLine className="size-4" />} onClick={startEdit}>Tahrirlash</Button>
             )}
             <Button icon={<Printer className="size-4" />} onClick={() => printPaymentLabel(payment)}>Yorliq (76×130)</Button>
             <Button onClick={close} data-autofocus>Yopish</Button>
@@ -159,7 +206,47 @@ function PaymentDetail({ payment, onClose }: { payment: Payment | null; onClose:
         <div className={cx('mt-1 text-[28px] font-semibold tracking-tight text-ink num', payment.voided_at && 'line-through opacity-60')}>{money(payment.amount)}</div>
         {payment.voided_at && <Badge tone="danger" className="mt-2"><Ban className="size-3" />Bekor qilingan</Badge>}
       </div>
-      {voiding ? (
+      {editing ? (
+        <div className="space-y-3">
+          {error && !Object.keys(fieldErrors).length && <Alert>{error}</Alert>}
+          <Field label="Toʻlov turi" required error={fieldErrors.method}>
+            <div role="radiogroup" aria-label="Toʻlov turi" className="flex flex-wrap gap-2">
+              {[{ value: 'cash', label: 'Naqd', color: methodColor('cash') }, ...cardMethods, ...(payment.method !== 'cash' && !cardMethods.some((m) => m.value === payment.method) ? [{ value: payment.method, label: methodLabel(payment.method), color: methodColor(payment.method) }] : [])].map((m) => {
+                const active = form.method === m.value;
+                return (
+                  <button key={m.value} type="button" role="radio" aria-checked={active} onClick={() => setForm((f) => ({ ...f, method: m.value }))}
+                    className={cx('h-10 flex-1 rounded-lg border px-3 text-sm font-medium transition-colors',
+                      active ? 'border-transparent text-ink ring-2' : 'border-line bg-surface text-ink-2 hover:bg-surface-2')}
+                    style={active ? { background: `color-mix(in srgb, ${m.color} 12%, var(--surface))`, ['--tw-ring-color' as string]: m.color } : undefined}>
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </Field>
+          <Field label="Summa" required error={fieldErrors.amount}>
+            <div className="relative">
+              <Input inputMode="numeric" value={form.amount} invalid={Boolean(fieldErrors.amount)} autoComplete="off" className="h-11 pr-14 text-base font-semibold num"
+                onChange={(e) => { const d = e.target.value.replace(/\D/g, '').slice(0, 11); setForm((f) => ({ ...f, amount: d ? groupDigits(Number(d)) : '' })); }} />
+              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">soʻm</span>
+            </div>
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Mijoz ID" required error={fieldErrors.clientCode}>
+              <Input value={form.clientCode} invalid={Boolean(fieldErrors.clientCode)} autoComplete="off" autoCapitalize="characters" spellCheck={false} className="h-11 text-base num"
+                onChange={(e) => setForm((f) => ({ ...f, clientCode: e.target.value.toUpperCase() }))} />
+            </Field>
+            <Field label="Reyslar soni" error={fieldErrors.trips}>
+              <Input inputMode="numeric" value={form.trips} invalid={Boolean(fieldErrors.trips)} className="h-11 text-base num"
+                onChange={(e) => setForm((f) => ({ ...f, trips: e.target.value.replace(/\D/g, '').slice(0, 3) }))} />
+            </Field>
+          </div>
+          <Field label="Izoh">
+            <Textarea value={form.note} onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} className="text-base" />
+          </Field>
+          <p className="text-xs text-ink-3">Kassa qoldiqlari va hisobotlar darhol yangilanadi. Telegramga nima nimaga oʻzgargani haqida xabar boradi.</p>
+        </div>
+      ) : voiding ? (
         <div className="space-y-3">
           <Alert tone="warn">Bekor qilingan operatsiya hisobotlardan chiqariladi, lekin tarixda saqlanib qoladi.</Alert>
           <Field label="Sabab" required error={error || undefined}>
