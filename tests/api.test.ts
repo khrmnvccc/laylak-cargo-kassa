@@ -1661,6 +1661,52 @@ test('a payment entered wrong is edited, not cancelled: kassas follow and Telegr
   }
 });
 
+test('an expense written wrong is edited: kassas follow, rights are kept, Telegram says what changed', async () => {
+  const sent: any[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: any) => {
+    const method = String(url).split('/').pop()!;
+    if (init?.body && !(init.body instanceof FormData)) sent.push({ method, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const admin = new Client();
+    admin.branch = 1;
+    assert.equal((await admin.call('POST', '/auth/login', { username: 'admin', password: 'password123' })).status, 200);
+    const created = await admin.call('POST', '/expenses', { amount: 20000, source: 'cash', category: 'paket', note: 'paket' });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const id = created.body.expense.id;
+    await backgroundSettled();
+    const cur = (b: any, src: string) => Number(b.sources.find((a: any) => a.source === src).current);
+    const before = (await admin.call('GET', '/balance')).body;
+
+    assert.equal((await admin.call('PATCH', `/expenses/${id}`, { amount: 0 })).status, 400);
+    assert.equal((await admin.call('PATCH', `/expenses/${id}`, { category: 'boshqa', note: '' })).status, 400, '"Boshqa" needs a note');
+    sent.length = 0;
+    const res = await admin.call('PATCH', `/expenses/${id}`, { amount: 25000, source: 'card', category: 'yetkazish', note: 'kuryer' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual([res.body.expense.amount, res.body.expense.source, res.body.expense.category], [25000, 'card', 'yetkazish']);
+    assert.ok(res.body.expense.edited_at);
+    const after = (await admin.call('GET', '/balance')).body;
+    assert.equal(cur(after, 'cash') - cur(before, 'cash'), 20000, '1-kassa gets the money back');
+    assert.equal(cur(after, 'card') - cur(before, 'card'), -25000, '2-kassa pays it');
+    await backgroundSettled();
+    const text = sent.filter((m) => m.method === 'sendMessage').map((m) => m.body.text).join('\n');
+    assert.match(text, /Rasxod tahrirlandi/);
+    assert.match(text, /Kassa: 1-kassa \(naqd\) → 2-kassa \(karta\)/);
+    assert.match(text, /Summa: 20 000 soʻm → 25 000 soʻm/);
+
+    const w = new Client();
+    assert.equal((await w.call('POST', '/auth/login', { username: 'sardor', password: 'worker123' })).status, 200);
+    assert.ok([403, 404].includes((await w.call('PATCH', `/expenses/${id}`, { amount: 1 })).status));
+
+    assert.equal((await admin.call('POST', `/expenses/${id}/void`, { reason: 'sinov' })).status, 200);
+    assert.equal((await admin.call('PATCH', `/expenses/${id}`, { amount: 1 })).status, 400, 'a cancelled expense stays as it was');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test('delivery: off until the owner switches it on; the bot takes locations and plans the shortest run', async () => {
   const { planRoute, parsePlace } = await import('../src/lib/delivery.js');
   // Links and pairs people paste: Google is lat,lng; Yandex is lng,lat.

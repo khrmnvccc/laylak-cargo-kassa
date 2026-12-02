@@ -39,7 +39,7 @@ export const PERM_GROUPS: Array<{ title: string; perms: Array<{ perm: Perm; labe
       { perm: 'kassa.cash', label: '1-kassa · Naqd', hint: 'Naqd kassani koʻradi: qoldiq, harakat va uning Exceli' },
       { perm: 'kassa.card', label: '2-kassa · Karta', hint: 'Karta kassasini koʻradi (Yandex va Pochta bilan): qoldiq, harakat va Exceli' },
       { perm: 'expenses.create', label: 'Rasxod qoʻshish', hint: 'Ochilgan kassadan rasxod yozadi' },
-      { perm: 'expenses.void', label: 'Rasxodni bekor qilish', hint: 'Xato rasxodni sabab bilan bekor qiladi' },
+      { perm: 'expenses.void', label: 'Rasxodni tahrirlash va bekor qilish', hint: 'Xato rasxodni tuzatadi (summa, kassa, turkum, izoh) yoki sabab bilan bekor qiladi' },
       { perm: 'kassa.adjust', label: 'Qoldiqni tuzatish', hint: 'Kassadagi qoldiqni qoʻlda toʻgʻrilaydi' },
       { perm: 'kassa.import', label: 'Daftarni yuklash', hint: 'Kassa daftarini Exceldan yuklaydi' },
     ],

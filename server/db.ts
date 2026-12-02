@@ -521,7 +521,26 @@ END;
 $$ LANGUAGE plpgsql;
 `;
 
-const SCHEMA_VERSION = 21;
+// v22: an expense (rasxod) can be edited too: sum, kassa, category, note.
+const SCHEMA_V22_SQL = `
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS edited_by_name TEXT;
+CREATE OR REPLACE FUNCTION expenses_guard() RETURNS trigger AS $$
+BEGIN
+  IF NEW.spent_at <> OLD.spent_at OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
+    RAISE EXCEPTION 'expenses are append-only; void instead of editing';
+  END IF;
+  IF (NEW.amount <> OLD.amount OR NEW.source <> OLD.source)
+     AND (OLD.voided_at IS NOT NULL OR NEW.edited_at IS NULL OR NEW.edited_at IS NOT DISTINCT FROM OLD.edited_at) THEN
+    RAISE EXCEPTION 'expense sum and kassa change only through an edit';
+  END IF;
+  NEW.updated_at := NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+`;
+
+const SCHEMA_VERSION = 22;
 
 export function ensureSchema(): Promise<void> {
   if (!globalForPool.__kassaSchema) {
@@ -570,6 +589,7 @@ async function migrate() {
       if (current < 19) await client.query(SCHEMA_V19_SQL);
       if (current < 20) await client.query(SCHEMA_V20_SQL);
       if (current < 21) await client.query(SCHEMA_V21_SQL);
+      if (current < 22) await client.query(SCHEMA_V22_SQL);
       await client.query(
         `INSERT INTO app_meta (key, value) VALUES ('schema_version', $1::jsonb)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,

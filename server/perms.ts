@@ -11,7 +11,7 @@ export const PERMISSIONS = [
   'kassa.cash', // 1-kassa (naqd): its balance and Excel
   'kassa.card', // 2-kassa (karta, with Yandex and Pochta): the same for the card account
   'expenses.create', // write an expense (rasxod) in the kassas they see
-  'expenses.void', // cancel an expense
+  'expenses.void', // edit or cancel an expense
   'kassa.adjust', // correct a kassa balance by hand (Qoldiqni tuzatish)
   'kassa.import', // upload a kassa book (Daftarni yuklash)
   'clients.view', // the Mijozlar page

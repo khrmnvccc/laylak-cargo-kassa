@@ -10,7 +10,7 @@ import {
 import { Alert, Button, Card, ErrorState, useToast } from './ui';
 
 const ICONS: Record<TemplateKey, typeof Wallet> = {
-  payment: Wallet, expense: HandCoins, paymentEdit: PencilLine, paymentVoid: Undo2, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange,
+  payment: Wallet, expense: HandCoins, paymentEdit: PencilLine, paymentVoid: Undo2, expenseEdit: PencilLine, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange,
 };
 const LOG_TITLES: Record<string, string> = { ...Object.fromEntries(TEMPLATES.map((t) => [t.key, t.title])), test: 'Sinov xabari', other: 'Xabar' };
 
