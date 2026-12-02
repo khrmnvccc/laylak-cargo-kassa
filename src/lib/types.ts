@@ -31,6 +31,9 @@ export interface Payment {
   client_phone?: string | null;
   /** Reyslar soni from the daily report; null = not given (counts as one). */
   trips?: number | null;
+  /** Last edit (type, sum, note…), if the payment was changed after it was entered. */
+  edited_at?: string | null;
+  edited_by_name?: string | null;
 }
 
 export interface Totals {

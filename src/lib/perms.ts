@@ -16,7 +16,7 @@ export const PERM_GROUPS: Array<{ title: string; perms: Array<{ perm: Perm; labe
     perms: [
       { perm: 'payments.create', label: 'Toʻlov kiritish', hint: 'Mijoz toʻlovini kassaga yozadi, chekdan toʻlov kiritadi' },
       { perm: 'payments.backdate', label: 'Oʻtgan sana bilan kiritish', hint: 'Toʻlov vaqtini qoʻlda oʻzgartiradi' },
-      { perm: 'payments.void', label: 'Toʻlovni bekor qilish', hint: 'Xato kiritilgan toʻlovni sabab bilan bekor qiladi' },
+      { perm: 'payments.void', label: 'Toʻlovni tahrirlash va bekor qilish', hint: 'Xato kiritilgan toʻlovni tuzatadi (turi, summa, izoh) yoki sabab bilan bekor qiladi' },
       { perm: 'payments.import', label: 'Hisobot yuklash', hint: 'Excel/CSV hisobotdan toʻlovlarni yuklaydi' },
     ],
   },

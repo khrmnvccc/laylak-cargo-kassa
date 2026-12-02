@@ -500,7 +500,28 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 ALTER TABLE push_subscriptions ENABLE ROW LEVEL SECURITY;
 `;
 
-const SCHEMA_VERSION = 20;
+// v21: a payment can be edited (wrong type, sum or note) instead of cancelled and entered again.
+const SCHEMA_V21_SQL = `
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS edited_by_name TEXT;
+-- Sum and type may now change, but only through an edit that stamps edited_at (and is written to the audit log
+-- with the old and new values), and never on a cancelled payment. Who entered it and when stay fixed.
+CREATE OR REPLACE FUNCTION payments_guard() RETURNS trigger AS $$
+BEGIN
+  IF NEW.created_by IS DISTINCT FROM OLD.created_by OR NEW.paid_at <> OLD.paid_at OR NEW.created_at <> OLD.created_at THEN
+    RAISE EXCEPTION 'payments are append-only; void instead of editing';
+  END IF;
+  IF (NEW.amount <> OLD.amount OR NEW.method <> OLD.method)
+     AND (OLD.voided_at IS NOT NULL OR NEW.edited_at IS NULL OR NEW.edited_at IS NOT DISTINCT FROM OLD.edited_at) THEN
+    RAISE EXCEPTION 'payment sum and type change only through an edit';
+  END IF;
+  NEW.updated_at := NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+`;
+
+const SCHEMA_VERSION = 21;
 
 export function ensureSchema(): Promise<void> {
   if (!globalForPool.__kassaSchema) {
@@ -548,6 +569,7 @@ async function migrate() {
       if (current < 18) await client.query(SCHEMA_V18_SQL);
       if (current < 19) await client.query(SCHEMA_V19_SQL);
       if (current < 20) await client.query(SCHEMA_V20_SQL);
+      if (current < 21) await client.query(SCHEMA_V21_SQL);
       await client.query(
         `INSERT INTO app_meta (key, value) VALUES ('schema_version', $1::jsonb)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,

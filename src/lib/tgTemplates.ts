@@ -1,14 +1,14 @@
 // Telegram message texts the owner can change on the Sozlamalar page. Shared by the server (to send)
 // and the browser (to show how a message will look), so both render a text the same way.
 
-export type TemplateKey = 'payment' | 'expense' | 'paymentVoid' | 'expenseVoid' | 'orderDelete' | 'checkIn' | 'checkOut' | 'dailyReport' | 'monthlyReport';
+export type TemplateKey = 'payment' | 'expense' | 'paymentEdit' | 'paymentVoid' | 'expenseVoid' | 'orderDelete' | 'checkIn' | 'checkOut' | 'dailyReport' | 'monthlyReport';
 
-/** Where a message belongs in the list: A money in, B money out, C undoes something, D attendance, E reports. */
+/** Where a message belongs in the list: A money in, B money out, C fixes or undoes something, D attendance, E reports. */
 export type TemplateGroup = 'kirim' | 'chiqim' | 'bekor' | 'davomat' | 'hisobot';
 export const TEMPLATE_GROUPS: { key: TemplateGroup; letter: string; title: string }[] = [
   { key: 'kirim', letter: 'A', title: 'KIRIM' },
   { key: 'chiqim', letter: 'B', title: 'CHIQIM' },
-  { key: 'bekor', letter: 'C', title: 'BEKOR QILISH VA OʻCHIRISH' },
+  { key: 'bekor', letter: 'C', title: 'TAHRIRLASH, BEKOR QILISH VA OʻCHIRISH' },
   { key: 'davomat', letter: 'D', title: 'DAVOMAT' },
   { key: 'hisobot', letter: 'E', title: 'HISOBOT' },
 ];
@@ -50,6 +50,18 @@ export const TEMPLATES: TemplateDef[] = [
       { name: 'izoh', label: 'Izoh', sample: 'Muxlisa opchaga avans' },
     ],
     text: '💸 *Rasxod · {{summa}}*\n{{turkum}} · {{kassa}}\n👤 {{kim}} · {{vaqt}}\n📝 {{izoh}}',
+  },
+  {
+    key: 'paymentEdit', group: 'bekor', groupChat: true, title: 'Toʻlov tahrirlandi', hint: 'Kiritilgan toʻlov oʻzgartirilganda: nima nimaga almashgani',
+    vars: [
+      { name: 'mijoz', label: 'Mijoz', sample: 'LK-2041 · Aziz Karimov' },
+      { name: 'summa', label: 'Summa (yangi)', sample: '125 000 soʻm' },
+      { name: 'turi', label: 'Turi (yangi)', sample: 'Karta' },
+      { name: 'ozgarish', label: 'Nima oʻzgardi', sample: 'Toʻlov turi: Naqd → Karta' },
+      KIM,
+      { name: 'vaqt', label: 'Toʻlov vaqti', sample: '13.11.2026 17:40' },
+    ],
+    text: '✏️ *Toʻlov tahrirlandi*\n{{mijoz}} · {{summa}} · {{turi}}\n{{ozgarish}}\nKim: {{kim}}\nToʻlov vaqti: {{vaqt}}',
   },
   {
     key: 'paymentVoid', group: 'bekor', groupChat: true, title: 'Toʻlov bekor qilindi', hint: 'Toʻlov bekor qilinganda darhol',
@@ -157,7 +169,7 @@ export function pushTargets(chats: TemplateChats | undefined, staffAllowed: bool
 }
 
 /** Messages a staff member may be given; the evening report carries the backup, so it stays with the owner. */
-export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'expense', 'paymentVoid', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport'];
+export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'expense', 'paymentEdit', 'paymentVoid', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport'];
 
 /** The evening report carries the Excel files and the backup, so it only ever goes to the owner. */
 export const OWNER_ONLY_TEMPLATES: TemplateKey[] = ['dailyReport'];

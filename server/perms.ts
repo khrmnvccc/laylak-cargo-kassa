@@ -3,7 +3,7 @@
 export const PERMISSIONS = [
   'payments.create', // enter payments on the Toʻlov kiritish page
   'payments.backdate', // enter a payment with an earlier date and time
-  'payments.void', // cancel a payment
+  'payments.void', // edit or cancel a payment
   'payments.import', // upload payment reports (CSV)
   'orders.manage', // Buyurtmalar: stickers, scanning, handing goods out, order lists
   'orders.delete', // delete stickers / orders

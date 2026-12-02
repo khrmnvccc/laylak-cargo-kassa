@@ -1606,6 +1606,61 @@ test('mixed payment: part cash, part card, saved as two payments', async () => {
   assert.equal(after.card - before.card, 70000);
 });
 
+test('a payment entered wrong is edited, not cancelled: kassas follow and Telegram says what changed', async () => {
+  const sent: any[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: any) => {
+    const method = String(url).split('/').pop()!;
+    if (init?.body && !(init.body instanceof FormData)) sent.push({ method, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const admin = new Client();
+    admin.branch = 1;
+    assert.equal((await admin.call('POST', '/auth/login', { username: 'admin', password: 'password123' })).status, 200);
+    const created = await admin.call('POST', '/payments', { photos: PHOTOS, clientCode: 'EDIT-1', amount: 50000, method: 'cash', note: 'eski' });
+    assert.equal(created.status, 201);
+    const id = created.body.payment.id;
+    await backgroundSettled();
+    const before = (await admin.call('GET', '/summary', undefined, { from: today, to: today })).body.totals;
+    const kassaBefore = (await admin.call('GET', '/balance')).body;
+
+    assert.equal((await admin.call('PATCH', `/payments/${id}`, { amount: -5 })).status, 400);
+    sent.length = 0;
+    const same = await admin.call('PATCH', `/payments/${id}`, { method: 'cash', amount: 50000, note: 'eski' });
+    assert.equal(same.status, 200);
+    assert.equal(same.body.payment, null, 'nothing changed, nothing sent');
+
+    const res = await admin.call('PATCH', `/payments/${id}`, { method: 'card', amount: 60000, note: 'yangi', trips: 2 });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual([res.body.payment.method, res.body.payment.amount, res.body.payment.note, res.body.payment.trips], ['card', 60000, 'yangi', 2]);
+    assert.ok(res.body.payment.edited_at);
+    assert.deepEqual(res.body.changed.sort(), ['amount', 'method', 'note', 'trips']);
+    const after = (await admin.call('GET', '/summary', undefined, { from: today, to: today })).body.totals;
+    assert.equal(after.cash - before.cash, -50000);
+    assert.equal(after.card - before.card, 60000);
+    const kassaAfter = (await admin.call('GET', '/balance')).body;
+    const cur = (b: any, src: string) => Number(b.sources.find((a: any) => a.source === src).current);
+    assert.equal(cur(kassaAfter, 'cash') - cur(kassaBefore, 'cash'), -50000, '1-kassa loses the money');
+    assert.equal(cur(kassaAfter, 'card') - cur(kassaBefore, 'card'), 60000, '2-kassa gets it');
+    await backgroundSettled();
+    const text = sent.filter((m) => m.method === 'sendMessage').map((m) => m.body.text).join('\n');
+    assert.match(text, /Toʻlov tahrirlandi/);
+    assert.match(text, /Toʻlov turi: Naqd → Karta/);
+    assert.match(text, /Summa: 50 000 soʻm → 60 000 soʻm/);
+    assert.match(text, /Izoh: eski → yangi/);
+
+    const w = new Client();
+    assert.equal((await w.call('POST', '/auth/login', { username: 'sardor', password: 'worker123' })).status, 200);
+    assert.equal((await w.call('PATCH', `/payments/${id}`, { method: 'cash' })).status, 403);
+
+    assert.equal((await admin.call('POST', `/payments/${id}/void`, { reason: 'sinov' })).status, 200);
+    assert.equal((await admin.call('PATCH', `/payments/${id}`, { method: 'cash' })).status, 400, 'a cancelled payment stays as it was');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test('delivery: off until the owner switches it on; the bot takes locations and plans the shortest run', async () => {
   const { planRoute, parsePlace } = await import('../src/lib/delivery.js');
   // Links and pairs people paste: Google is lat,lng; Yandex is lng,lat.
