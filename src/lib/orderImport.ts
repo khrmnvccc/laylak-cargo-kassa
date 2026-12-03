@@ -131,7 +131,14 @@ function fromCells(cells: string[]): ImportOrderRow[] {
 /** One order's identity: its client and order number, ignoring case, spaces, "#" and "№" (the same in the kassa and the server). */
 export function orderKey(clientCode: string, orderNo: string | null | undefined): string {
   const no = (orderNo || '').toUpperCase().replace(/[\s#№]/g, '');
-  return no ? `${clientCode.toUpperCase().replace(/\s+/g, '')}|${no}` : '';
+  // "SSS-106457" and "106457" are one client in the kassa (same as ORDER_KEY_SQL on the server).
+  return no ? `${clientCode.toUpperCase().replace(/\s+/g, '').replace(/^[A-Z]{1,6}-?(\d{3,})$/, '$1')}|${no}` : '';
+}
+
+// The admin panel shows a client with no name by their phone ("+998935860044"): that is the phone, not a name.
+const PHONE_RE = /^\+?\d[\d\s()-]{8,}$/;
+function tidy(list: ImportOrderRow[]): ImportOrderRow[] {
+  return list.map((r) => (PHONE_RE.test(r.clientName.trim()) ? { ...r, phone: r.phone || r.clientName.replace(/[^\d+]/g, ''), clientName: '' } : r));
 }
 
 export function parseOrderText(text: string): ImportOrderRow[] {
@@ -139,10 +146,10 @@ export function parseOrderText(text: string): ImportOrderRow[] {
     const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : null;
     return delimiter ? line.split(delimiter) : [line];
   });
-  return fromTable(rows) ?? fromCells(rows.flat());
+  return tidy(fromTable(rows) ?? fromCells(rows.flat()));
 }
 
 export function parseOrderSheet(rows: unknown[][]): ImportOrderRow[] {
   const text = rows.map((r) => r.map((c) => (c == null ? '' : String(c))));
-  return fromTable(text) ?? fromCells(text.flat());
+  return tidy(fromTable(text) ?? fromCells(text.flat()));
 }

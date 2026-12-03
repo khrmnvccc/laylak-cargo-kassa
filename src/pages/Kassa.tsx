@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Banknote, CheckCircle2, Coins, ChevronDown, ImagePlus, Printer, CreditCard, Loader2, Mail, Navigation, ReceiptText, Save, UserCheck, UserPlus, X } from 'lucide-react';
+import { Banknote, CheckCircle2, Coins, ChevronDown, FileSpreadsheet, ImagePlus, Printer, CreditCard, Loader2, Mail, Navigation, ReceiptText, Save, UserCheck, UserPlus, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useApi, useLive } from '../lib/live';
@@ -15,12 +15,23 @@ import { MAX_ORDER_NOS, ORDER_NO_RE } from '../lib/entryConfig';
 import { Alert, Button, Card, CardBreakdown, CardHeader, EmptyState, Field, Input, MethodBadge, Modal, PageHeader, SkeletonRows, Textarea, cx, useToast } from '../components/ui';
 import { can } from '../lib/perms';
 import { DateTimePicker } from '../components/Pickers';
+import { ImportOrders } from '../components/ImportOrders';
+import { bookmarkText, clearBookmarkText } from '../lib/bookmarklet';
 
 interface ClientInfo { client: { code: string; full_name: string | null }; stats: { total: number; count: number } }
 const METHOD_ICONS = { cash: Banknote, card: CreditCard, yandex: Navigation, pochta: Mail };
 
 type Errors = Partial<Record<'clientCode' | 'clientName' | 'amount' | 'method' | 'cashPart' | 'paidAt' | 'note' | 'photos' | 'trips' | 'orderNos', string>>;
 const MAX_PHOTOS = 4;
+
+/** What the kassa knows about an order number: brought in by the admin panel bookmark, and whether it is still owed. */
+interface OrderInfo {
+  no: string;
+  status: 'unpaid' | 'paid' | 'prepaid' | 'missing';
+  order?: { clientCode: string; code: string; clientName: string | null; amount: number; weight: number | null; places: number | null; transport: string | null };
+  paidAt?: string;
+  paidBy?: string | null;
+}
 
 function nowLocalInput(): string {
   const d = new Date(nowMs() + 5 * 3600_000);
@@ -55,6 +66,14 @@ export default function Kassa() {
   const tripCount = /^\d{1,3}$/.test(trips) ? Number(trips) : 0;
   const boxCount = Math.min(tripCount, MAX_ORDER_NOS);
   const filledOrderNos = orderNos.slice(0, boxCount).map((n) => n.trim()).filter(Boolean);
+  // Each full order number is looked up once: how much it costs and whether it is paid.
+  const [orderInfo, setOrderInfo] = useState<Record<string, OrderInfo>>({});
+  // The sum was put there from the orders (not typed), so it follows them as numbers are added or removed.
+  const amountAuto = useRef(false);
+  // The admin panel bookmark opens this page with the new trip's orders.
+  const canImport = can(user, 'orders.manage');
+  const [importText] = useState(() => (canImport ? bookmarkText() : null));
+  const [importing, setImporting] = useState(Boolean(importText));
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoBusy, setPhotoBusy] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
@@ -123,6 +142,33 @@ export default function Kassa() {
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [receiptOpen]);
+
+  const toLook = filledOrderNos.filter((n) => ORDER_NO_RE.test(n) && !orderInfo[n]).join(',');
+  useEffect(() => {
+    if (!toLook) return;
+    let live = true;
+    const timer = setTimeout(async () => {
+      try {
+        const { items } = await api<{ items: OrderInfo[] }>('/orders/lookup', { query: { nos: toLook } });
+        if (live) setOrderInfo((all) => ({ ...all, ...Object.fromEntries(items.map((i) => [i.no, i])) }));
+      } catch { /* the boxes simply show nothing */ }
+    }, 200);
+    return () => { live = false; clearTimeout(timer); };
+  }, [toLook]);
+  const typedOrders = filledOrderNos.map((n) => orderInfo[n]).filter((i): i is OrderInfo => Boolean(i));
+  const owedOrders = typedOrders.filter((i) => i.status === 'unpaid' && i.order);
+  const owedSum = owedOrders.reduce((sum, i) => sum + i.order!.amount, 0);
+  const orderClients = [...new Set(typedOrders.filter((i) => i.order).map((i) => i.order!.clientCode))];
+  const otherClient = normalizedCode && orderClients.find((c) => c !== normalizedCode && c !== normalizedCode.replace(/^.*?(\d{3,})$/, '$1'));
+  // An empty ID and sum are filled in from the orders; a sum typed by hand is left alone.
+  useEffect(() => {
+    if (!clientCode && orderClients.length === 1) setClientCode(orderClients[0]);
+    if (amountAuto.current || !amountText) {
+      amountAuto.current = owedSum > 0;
+      setAmountText(owedSum ? groupDigits(owedSum) : '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owedSum, orderClients.join(',')]);
 
   const seesReports = can(user, 'reports.view');
   const todaySummary = useApi<Summary>(seesReports ? '/summary' : null, { from: today, to: today });
@@ -204,7 +250,7 @@ export default function Kassa() {
         ? `${payment.client_code} · naqd ${money(cashPart)} + ${methodLabel(method).toLowerCase()} ${money(amount - cashPart)}`
         : `${payment.client_code} · ${money(payment.amount)} · ${methodLabel(payment.method)}` });
       if (telegram === 'off') toast({ tone: 'error', title: photos.length ? 'Rasm adminga yuborilmadi' : 'Xabar adminga yuborilmadi', description: TELEGRAM_MISS[telegram] });
-      setClientCode(''); setClientName(''); setAmountText(''); setCashText(''); setMixed(false); if (mixed) setMethod('cash'); setNote(''); setTrips('1'); setOrderNos(['']); setPhotos([]); setErrors({}); setCustomTime(false);
+      setClientCode(''); setClientName(''); setAmountText(''); setCashText(''); setMixed(false); if (mixed) setMethod('cash'); setNote(''); setTrips('1'); setOrderNos(['']); setOrderInfo({}); amountAuto.current = false; setPhotos([]); setErrors({}); setCustomTime(false);
       setLookup({ state: 'idle' });
       bump();
       setTimeout(() => codeRef.current?.focus(), 50);
@@ -223,7 +269,18 @@ export default function Kassa() {
   return (
     <>
       <PageHeader title="Toʻlov kiritish" subtitle="Saqlangan toʻlov barcha xodimlarga darhol koʻrinadi."
-        actions={<Button icon={<ReceiptText className="size-4" />} onClick={() => setReceiptOpen(true)}>Chek orqali</Button>} />
+        actions={(
+          <div className="flex w-full gap-2 sm:w-auto">
+            {canImport && <Button className="flex-1 sm:flex-none" icon={<FileSpreadsheet className="size-4" />} onClick={() => setImporting(true)}>Buyurtmalarni yuklash</Button>}
+            <Button className="flex-1 sm:flex-none" icon={<ReceiptText className="size-4" />} onClick={() => setReceiptOpen(true)}>Chek orqali</Button>
+          </div>
+        )} />
+      {canImport && (
+        <ImportOrders open={importing} text={importText} onClose={() => {
+          setImporting(false); clearBookmarkText(); setOrderInfo({});
+          if (window.location.hash.includes('import=')) window.history.replaceState(null, '', '#/kassa');
+        }} />
+      )}
       <ReceiptImport open={receiptOpen} onClose={() => setReceiptOpen(false)} onSaved={(list) => { if (list.length === 1) setLastSaved(list[0]); bump(); }} />
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
@@ -262,7 +319,7 @@ export default function Kassa() {
             <Field label="Toʻlov summasi" required htmlFor="amount" error={errors.amount}>
               <div className="relative">
                 <Input id="amount" inputMode="numeric" value={amountText} invalid={Boolean(errors.amount)}
-                  onChange={(e) => { const digits = e.target.value.replace(/\D/g, '').slice(0, 11); setAmountText(digits ? groupDigits(Number(digits)) : ''); }}
+                  onChange={(e) => { const digits = e.target.value.replace(/\D/g, '').slice(0, 11); amountAuto.current = false; setAmountText(digits ? groupDigits(Number(digits)) : ''); }}
                   placeholder="0" className="h-12 pr-16 text-xl font-semibold tracking-tight num sm:h-14 sm:text-2xl" autoComplete="off" />
                 <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm font-medium text-ink-3">soʻm</span>
               </div>
@@ -371,15 +428,31 @@ export default function Kassa() {
                     const v = orderNos[i] ?? '';
                     const bad = Boolean(errors.orderNos) && (v ? !ORDER_NO_RE.test(v) : orderNosRequired);
                     return (
-                      <label key={i} className="relative block">
-                        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">№</span>
-                        <Input ref={(el) => { orderRefs.current[i] = el; }} inputMode="numeric" value={v} invalid={bad} autoComplete="off"
-                          aria-label={`${i + 1}-reys buyurtma raqami`} placeholder={boxCount > 1 ? `${i + 1}-reys` : '000000'}
-                          onChange={(e) => setOrderNo(i, e.target.value)} className="h-10 pl-8 font-medium tracking-wider num" />
-                      </label>
+                      <div key={i}>
+                        <label className="relative block">
+                          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-3">№</span>
+                          <Input ref={(el) => { orderRefs.current[i] = el; }} inputMode="numeric" value={v} invalid={bad} autoComplete="off"
+                            aria-label={`${i + 1}-reys buyurtma raqami`} placeholder={boxCount > 1 ? `${i + 1}-reys` : '000000'}
+                            onChange={(e) => setOrderNo(i, e.target.value)} className="h-10 pl-8 font-medium tracking-wider num" />
+                        </label>
+                        {ORDER_NO_RE.test(v) && <OrderLine info={orderInfo[v]} />}
+                      </div>
                     );
                   })}
                 </div>
+                {owedOrders.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-line bg-surface-2 px-3 py-2 text-sm">
+                    <span className="text-ink-2">{owedOrders.length === 1 ? 'Toʻlashi kerak' : `${owedOrders.length} ta buyurtma, jami`}</span>
+                    <b className="text-base text-ink num">{money(owedSum)}</b>
+                    {amount !== owedSum && (
+                      <button type="button" className="ml-auto text-xs font-medium text-primary hover:underline"
+                        onClick={() => { amountAuto.current = true; setAmountText(groupDigits(owedSum)); setErrors((er) => ({ ...er, amount: undefined })); }}>
+                        Summaga yozish
+                      </button>
+                    )}
+                  </div>
+                )}
+                {otherClient && <div className="mt-1 text-xs text-warn">Diqqat: bu buyurtma boshqa mijozniki ({otherClient}), Mijoz ID ni tekshiring</div>}
                 {tripCount > MAX_ORDER_NOS && <div className="mt-1 text-xs text-danger">Bir toʻlovda {MAX_ORDER_NOS} tadan koʻp reys boʻlsa, toʻlovni boʻlib kiriting</div>}
               </Field>
             )}
@@ -503,6 +576,27 @@ function Row({ k, v }: { k: string; v: string }) {
     <div className="flex items-start justify-between gap-4 py-2.5">
       <dt className="text-ink-3">{k}</dt>
       <dd className="text-right font-medium text-ink">{v}</dd>
+    </div>
+  );
+}
+
+/** Under an order number box: whose order it is and how much is owed, or that it is paid or unknown. */
+function OrderLine({ info }: { info?: OrderInfo }) {
+  if (!info) return <div className="mt-1 flex items-center gap-1 px-1 text-xs text-ink-3"><Loader2 className="size-3 animate-spin" />Qidirilmoqda…</div>;
+  const o = info.order;
+  const what = o ? [o.code || o.clientCode, o.weight != null ? `${o.weight} kg` : ''].filter(Boolean).join(' · ') : '';
+  if (info.status === 'missing') return <div className="mt-1 px-1 text-xs text-ink-3">Kassada yoʻq (yuklanmagan)</div>;
+  if (info.status !== 'unpaid') {
+    return (
+      <div className="mt-1 px-1 text-xs font-medium text-danger">
+        {info.status === 'prepaid' ? 'Admin panelda toʻlangan' : 'Allaqachon toʻlangan'}{info.paidAt ? ` · ${dateTime(info.paidAt)}` : ''}{info.paidBy ? ` · ${info.paidBy}` : ''}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1 px-1 text-xs leading-snug">
+      <div className="font-semibold text-success num">{money(o!.amount)}</div>
+      <div className="truncate text-ink-3 num" title={o!.clientName || undefined}>{what}{o!.clientName ? ` · ${o!.clientName}` : ''}</div>
     </div>
   );
 }

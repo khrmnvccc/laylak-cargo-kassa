@@ -1,5 +1,5 @@
 // A bookmark the cashier keeps in the browser. Clicked on the admin panel's orders page, it takes the
-// ticked orders (or, with none ticked, every page of the list) and opens the kassa with that list in the import dialog. The text travels in window.name
+// ticked orders (or, with none ticked, every page of the list) and opens the kassa's "Toʻlov kiritish" page with that list in the import dialog. The text travels in window.name
 // (not the address), so it never reaches a server or the browser history.
 export const BOOKMARK_PREFIX = 'laylak-orders:';
 
@@ -151,7 +151,7 @@ function grab(url: string, prefix: string) {
   step(1);
 }
 export function bookmarkletHref(origin = window.location.origin): string {
-  const code = `(${grab.toString()})(${JSON.stringify(`${origin}/#/orders?import=1`)},${JSON.stringify(BOOKMARK_PREFIX)})`;
+  const code = `(${grab.toString()})(${JSON.stringify(`${origin}/#/kassa?import=1`)},${JSON.stringify(BOOKMARK_PREFIX)})`;
   return `javascript:${encodeURIComponent(code)}`;
 }
 
