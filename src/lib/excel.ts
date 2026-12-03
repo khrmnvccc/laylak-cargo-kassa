@@ -1,5 +1,6 @@
 import type { BalanceMonth, Payment } from './types';
-import { kassaFileName, kassaXlsx, otchyotFileName, otchyotXlsx } from './kassaBooks';
+import { kassaXlsx, otchyotXlsx } from './kassaBooks';
+import { monthFileName } from './fileMonth';
 import { todayTashkent } from './format';
 
 function save(bytes: Uint8Array, fileName: string) {
@@ -15,11 +16,12 @@ function save(bytes: Uint8Array, fileName: string) {
 }
 
 /** The daily report book ("otchyot"), laid out like the kassa's own file. */
-export async function downloadOtchyotXlsx(from: string, to: string, payments: Payment[]) {
-  save(otchyotXlsx(payments), otchyotFileName(from, to));
+// File names carry the month chosen with "Yangi oy" (src/lib/fileMonth.ts), not the dates, so they stay the same all month.
+export async function downloadOtchyotXlsx(payments: Payment[]) {
+  save(otchyotXlsx(payments), monthFileName('otchyot'));
 }
 
 /** One kassa book: "kassa naxt" (1-kassa) or "kassa karta" (2-kassa). */
 export async function downloadKassaBook(data: BalanceMonth, source: 'cash' | 'card', categoryLabel: (c: string) => string) {
-  save(kassaXlsx(data, source, categoryLabel, todayTashkent()), kassaFileName(source, data.first, data.last));
+  save(kassaXlsx(data, source, categoryLabel, todayTashkent()), monthFileName(source === 'cash' ? 'kassa_naxt' : 'kassa_karta'));
 }

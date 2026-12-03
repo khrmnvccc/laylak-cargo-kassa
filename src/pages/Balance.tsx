@@ -5,6 +5,7 @@ import { useAuth } from '../lib/auth';
 import { printBalance } from '../lib/reports';
 import { useCardMethods, useFold } from '../lib/methods';
 import { PrintButton } from '../components/PrintButton';
+import { FileMonthBar } from '../components/FileMonth';
 import { ImportKassa } from '../components/ImportKassa';
 import { useApi, useLive } from '../lib/live';
 import { addDays, formatDate, groupDigits, methodColor, methodLabel, money, nowMs, rangeLabel, startOfMonth, timeOf, todayTashkent, weekday } from '../lib/format';
@@ -460,6 +461,7 @@ function MonthExport({ allowed, onClose }: { allowed: Array<'cash' | 'card'>; on
           </Field>
         </div>
         <p className="text-xs text-ink-3">{valid ? rangeLabel(from, to) : 'Sanalarni tanlang'}. Birinchi kunning “bor boʻlgan summa”si — oʻsha kun boshidagi qoldiq.</p>
+        <FileMonthBar files={[source === 'cash' ? 'kassa_naxt' : 'kassa_karta']} />
       </div>
     </Modal>
   );

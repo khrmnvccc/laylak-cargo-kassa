@@ -160,8 +160,6 @@ export function otchyotBook(payments: Payment[]): XSheet[] {
   return [{ name: 'Лист1', rows, freezeRows: 1, widths: [9.140625, 8.85546875, 11, 16.140625, 17, 17.28515625, 15.7109375] }];
 }
 
-export const kassaFileName = (source: 'cash' | 'card', first: string, last: string) => `kassa_${source === 'cash' ? 'naxt' : 'karta'}_${first}_${last}.xlsx`;
-export const otchyotFileName = (first: string, last: string) => `otchyot_${first}_${last}.xlsx`;
 
 export const kassaXlsx = (data: BalanceMonth, source: 'cash' | 'card', categoryLabel: (c: string) => string, today: string) =>
   buildXlsx(kassaBook(data, source, categoryLabel, today));
