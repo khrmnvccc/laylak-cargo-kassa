@@ -13,3 +13,4 @@ coverage/
 !metadata.json
 !vercel.json
 
+!public/.well-known/assetlinks.json
