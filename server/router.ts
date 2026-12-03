@@ -22,7 +22,7 @@ import {
 } from './auth.js';
 import { PERMISSIONS, WORKER_DEFAULT, isPerm, kassaSources, permsOf, upgrade, type Perm } from './perms.js';
 import { ChatMoved, recentUpdates, keepUpdate, getTelegram, logSend, getTelegramErrors, messageText, notify, pushTemplate, saveTemplate, getTemplateSettings, setTelegramError, photoFromDataUrl, reportPhotos, reportText, saveTelegram, sendDocument, sendMessage, sendReport, tg } from './telegram.js';
-import { receiptKey } from './receipts.js';
+import { clientCodeOf, receiptKey } from './receipts.js';
 import { COLUMNS as BROADCAST_COLUMNS, claim as claimBroadcast, deliver as deliverBroadcast, deliverDue, parseBroadcast, recipients as broadcastRecipients, sendOne as sendBroadcastTo } from './broadcast.js';
 import { background } from './background.js';
 import { dropSubscription, pushTo, saveSubscription, vapid } from './push.js';
@@ -36,7 +36,7 @@ import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } fr
 import { DEFAULT_PAGE_SETTINGS, cleanPageSettings } from '../src/lib/pageConfig.js';
 import { cleanBrand } from '../src/lib/brandConfig.js';
 import { cleanMethods, type ExtraMethod } from '../src/lib/methodsConfig.js';
-import { checkOrderNos, cleanEntry } from '../src/lib/entryConfig.js';
+import { MAX_ORDER_NOS, ORDER_NO_RE, checkOrderNos, cleanEntry } from '../src/lib/entryConfig.js';
 import { kassaXlsx, otchyotXlsx } from '../src/lib/kassaBooks.js';
 import type { BalanceMonth, Payment } from '../src/lib/types.js';
 import { orderKey } from '../src/lib/orderImport.js';
@@ -426,6 +426,17 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
       );
       ids.push(inserted.rows[0].id);
       await audit(db, ctx.user, 'payment_create', 'payment', inserted.rows[0].id, { clientCode, amount: part.amount, method: part.method, ...(cashPart !== null && { mixed: amount }), ...(part.orderNos.length && { orderNos: part.orderNos }) });
+      // The client's orders brought in by the admin panel bookmark are now paid by this payment.
+      if (part.orderNos.length) {
+        // The admin panel writes the client as "SSS-106457", the kassa as "106457": the digits must agree.
+        const owed = (await db.query(
+          `SELECT o.id, o.client_code FROM orders o
+            WHERE o.deleted_at IS NULL AND ${ORDER_NO_SQL} = ANY($1::text[]) AND o.prepaid_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)
+            FOR UPDATE OF o`, [part.orderNos],
+        )).rows.filter((o: any) => clientCodeOf(o.client_code) === clientCodeOf(clientCode)).map((o: any) => o.id);
+        if (owed.length) await db.query(`UPDATE orders SET payment_id = $1, updated_at = NOW() WHERE id = ANY($2::uuid[])`, [inserted.rows[0].id, owed]);
+      }
     }
     const full = await db.query(
       `SELECT ${PAYMENT_COLUMNS} FROM payments p LEFT JOIN clients c ON c.code = p.client_code WHERE p.id = ANY($1::uuid[]) ORDER BY p.method = 'cash' DESC`,
@@ -497,7 +508,8 @@ const ORDER_FROM = `orders o LEFT JOIN clients c ON c.code = o.client_code LEFT 
 const UNPAID_SQL = `((p.id IS NULL OR p.voided_at IS NOT NULL) AND o.prepaid_at IS NULL)`;
 // Same as orderKey(): the order number without case, spaces, "#" or "№"; NULL when there is none.
 const ORDER_NO_SQL = `NULLIF(upper(regexp_replace(COALESCE(o.order_no, ''), '[\\s#№]', '', 'g')), '')`;
-const ORDER_KEY_SQL = `(o.client_code || '|' || ${ORDER_NO_SQL})`;
+// The client as the kassa keeps it: "SSS-106457" and "106457" are the same client (see clientCodeOf).
+const ORDER_KEY_SQL = `(regexp_replace(upper(o.client_code), '^[A-Z]{1,6}-?([0-9]{3,})$', '\\1') || '|' || ${ORDER_NO_SQL})`;
 // The printed code: "77" and eight digits, so it never looks like a client ID.
 const SCAN_RE = /^77\d{8}$/;
 
@@ -532,6 +544,52 @@ route('GET', '/orders/stats', 'orders.manage', async (ctx) => {
   );
   const r = rows[0];
   return { stock: r.stock, unpaid: r.unpaid, unpaidAmount: Number(r.unpaid_amount), today: r.today };
+});
+
+// The order numbers typed in "Toʻlov kiritish": what each order costs and whether it is still owed. Orders come
+// from the admin panel bookmark; an order number is the admin panel's own, so it is looked up in every branch.
+// A number already written on a live payment counts as paid even when that payment is not linked to the order.
+route('GET', '/orders/lookup', 'payments.create', async (ctx) => {
+  const nos = [...new Set(String(ctx.query.nos || '').split(',').map((n) => n.replace(/\D/g, '')).filter((n) => ORDER_NO_RE.test(n)))].slice(0, MAX_ORDER_NOS);
+  if (!nos.length) return { items: [] };
+  const [orders, paid] = await Promise.all([
+    query<Record<string, any>>(
+      `SELECT DISTINCT ON (${ORDER_NO_SQL}) ${ORDER_NO_SQL} AS no, o.client_code, COALESCE(o.client_name, c.full_name) AS client_name,
+              o.amount, o.weight::float8 AS weight, o.places, o.transport, to_char(o.received_at, 'YYYY-MM-DD') AS received_at,
+              CASE WHEN p.voided_at IS NULL THEN p.paid_at END AS paid_at, CASE WHEN p.voided_at IS NULL THEN p.created_by_name END AS paid_by,
+              o.prepaid_at, o.prepaid_by_name
+         FROM ${ORDER_FROM} WHERE o.deleted_at IS NULL AND ${ORDER_NO_SQL} = ANY($1::text[])
+        ORDER BY ${ORDER_NO_SQL}, o.created_at DESC`, [nos],
+    ),
+    query<Record<string, any>>(
+      `SELECT DISTINCT ON (n) n AS no, p.paid_at, p.created_by_name AS paid_by
+         FROM payments p, unnest(p.order_nos) AS n
+        WHERE p.voided_at IS NULL AND p.order_nos && $1::text[] AND n = ANY($1::text[])
+        ORDER BY n, p.paid_at DESC`, [nos],
+    ),
+  ]);
+  // A name the order lacks comes from the kassa's own client list, kept under the digits.
+  const codes = [...new Set(orders.filter((o) => !o.client_name).map((o) => clientCodeOf(o.client_code)))];
+  if (codes.length) {
+    const names = new Map((await query<{ code: string; full_name: string }>(`SELECT code, full_name FROM clients WHERE code = ANY($1::text[]) AND full_name IS NOT NULL`, [codes]))
+      .map((c) => [c.code, c.full_name]));
+    for (const o of orders) o.client_name ||= names.get(clientCodeOf(o.client_code)) || null;
+  }
+  const byNo = new Map(orders.map((o) => [o.no, o]));
+  const paidBy = new Map(paid.map((p) => [p.no, p]));
+  return {
+    items: nos.map((no) => {
+      const o = byNo.get(no);
+      const pay = paidBy.get(no);
+      const order = o && {
+        clientCode: clientCodeOf(o.client_code), code: o.client_code, clientName: o.client_name, amount: Number(o.amount), weight: o.weight, places: o.places,
+        transport: o.transport, receivedAt: o.received_at,
+      };
+      if (o?.prepaid_at) return { no, order, status: 'prepaid', paidAt: o.prepaid_at, paidBy: o.prepaid_by_name };
+      if (o?.paid_at || pay) return { no, order, status: 'paid', paidAt: o?.paid_at || pay!.paid_at, paidBy: o?.paid_by || pay!.paid_by };
+      return { no, order, status: o ? 'unpaid' : 'missing' };
+    }),
+  };
 });
 
 type NewOrder = {
@@ -634,7 +692,9 @@ route('POST', '/orders/import', 'orders.manage', async (ctx) => {
   if (list.length > 1000) throw new HttpError(400, 'Bir martada 1000 tadan koʻp buyurtma yuklab boʻlmaydi');
   const date = str(b.receivedAt, 10) || todayTashkent();
   const parsed = list.map((r: any, i: number) => {
-    const read = readOrder({ ...r, receivedAt: date }, date);
+    // A list from the admin panel says "SSS-106457"; the kassa keeps that client as "106457".
+    const code = String(r?.clientCode ?? '').toUpperCase().replace(/\s+/g, '');
+    const read = readOrder({ ...r, clientCode: /^[A-Z]{1,6}-?\d{3,}$/.test(code) ? clientCodeOf(code) : code, receivedAt: date }, date);
     return { row: i + 1, ...read, order: { ...read.order, prepaid: r?.paid === true } };
   });
   // Marking orders paid without money coming in is an admin's call, like cancelling a payment.

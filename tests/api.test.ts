@@ -695,7 +695,7 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     await owner.call('POST', '/orders/delete', { ids: delOrders.map((o: any) => o.id) });
     await backgroundSettled();
     assert.equal(sent.length, 2, 'owner and group, once each');
-    assert.match(sent[0].body.text, /2 ta buyurtma oʻchirildi[\s\S]*6 000 soʻm[\s\S]*TGD-100001/);
+    assert.match(sent[0].body.text, /2 ta buyurtma oʻchirildi[\s\S]*6 000 soʻm[\s\S]*100001/);
 
     // Message texts: the owner's words are used, empty lines drop out, and the default can be put back.
     assert.equal((await w.call('PUT', '/telegram/templates', { key: 'paymentVoid', text: 'x' })).status, 403);
@@ -1225,7 +1225,7 @@ test('order import: a list from the admin panel becomes stickers, once', async (
   assert.equal(real.body.orders.length, 2);
   assert.ok(real.body.orders.every((o: any) => /^77\d{8}$/.test(o.scan_code) && o.received_at === '2026-10-26'));
   assert.deepEqual(real.body.orders.map((o: any) => [o.client_code, o.places, o.weight, o.amount]),
-    [['TTT-103280', 6, 2.1, 247800], ['TTT-103750', 1, 0.85, 106200]], 'sticker numbers follow the list');
+    [['103280', 6, 2.1, 247800], ['103750', 1, 0.85, 106200]], 'sticker numbers follow the list; the kassa keeps the ID without letters');
   const again = await owner.call('POST', '/orders/import', { rows, dryRun: true });
   assert.deepEqual([again.body.adding, again.body.skipped], [0, 3]);
   const scan = await owner.call('GET', `/orders/scan/${real.body.orders[0].scan_code}`);
@@ -1313,8 +1313,9 @@ test('orders ticked in the list are handed over together', async () => {
   const ids = (await owner.call('POST', '/orders/import', { rows })).body.orders.map((o: any) => o.id);
   const res = await owner.call('POST', '/orders/issue', { ids: ids.slice(0, 2) });
   assert.equal(res.body.issued, 2, JSON.stringify(res.body));
-  const left = (await owner.call('GET', '/orders', undefined, { q: 'GIV-', status: 'stock' })).body.items;
-  assert.deepEqual(left.map((o: any) => o.id), [ids[2]]);
+  // The kassa keeps the client as "100001", without the letters.
+  const left = (await owner.call('GET', '/orders', undefined, { q: '9900', status: 'stock' })).body.items;
+  assert.deepEqual(left.filter((o: any) => ids.includes(o.id)).map((o: any) => o.id), [ids[2]]);
   assert.equal((await owner.call('POST', '/orders/issue', { ids: ids.slice(0, 2) })).body.issued, 0, 'already handed over');
   assert.equal((await owner.call('POST', '/orders/issue', { ids: [] })).status, 400);
 });
@@ -1327,7 +1328,7 @@ test('ticked orders are taken off the list together, paid ones stay', async () =
   assert.equal((await owner.call('POST', `/orders/${orders[2].id}/pay`, { method: 'cash' })).status, 200);
   const res = await owner.call('POST', '/orders/delete', { ids: orders.map((o: any) => o.id) });
   assert.deepEqual([res.body.deleted, res.body.kept], [2, 1], JSON.stringify(res.body));
-  const left = (await owner.call('GET', '/orders', undefined, { q: 'DEL-', status: 'paid' })).body.items;
+  const left = (await owner.call('GET', '/orders', undefined, { q: '8800', status: 'paid' })).body.items;
   assert.deepEqual(left.map((o: any) => o.id), [orders[2].id]);
 });
 
@@ -1691,6 +1692,47 @@ test('Filtr in Operatsiyalar: a client\'s payments over all time, found by order
   const none = await owner.call('GET', '/payments', undefined, { findBy: 'order', find: '999999' });
   assert.deepEqual(none.body.found, []);
   assert.equal(none.body.items.length, 0);
+});
+
+test('orders from the admin panel bookmark: typing the order number shows what is owed, paying links it', async () => {
+  const owner = new Client();
+  owner.branch = 1;
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  // As the bookmark reads the panel: a client with no name is shown by their phone.
+  const imp = await owner.call('POST', '/orders/import', { rows: [
+    { clientCode: 'SSS-706457', clientName: '', phone: '+998935860044', orderNo: '708949', transport: 'Avto', places: 1, weight: 0.7, amount: 57400 },
+    { clientCode: 'TTT-705955', clientName: 'Nozigul Berdaliyeva', orderNo: '722943', transport: 'Avia', places: 1, weight: 0.5, amount: 59000 },
+  ] });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  // One client per ID in the kassa: the letters are dropped there.
+  assert.equal((await owner.call('GET', '/clients/705955')).status, 200);
+  assert.equal((await owner.call('GET', '/clients/TTT-705955')).status, 404);
+
+  const w = new Client();
+  await w.call('POST', '/auth/login', { username: 'chilonzor', password: 'worker123' });
+  const look = await w.call('GET', '/orders/lookup', undefined, { nos: '708949,722943,799999,12' });
+  assert.equal(look.status, 200, JSON.stringify(look.body));
+  assert.deepEqual(look.body.items.map((i: any) => [i.no, i.status, i.order?.clientCode, i.order?.amount]),
+    [['708949', 'unpaid', '706457', 57400], ['722943', 'unpaid', '705955', 59000], ['799999', 'missing', undefined, undefined]]);
+  assert.equal(look.body.items[1].order.clientName, 'Nozigul Berdaliyeva');
+  assert.equal(look.body.items[1].order.code, '705955');
+
+  // Paid in the kassa under the digits-only ID: the order is linked and now shows as paid.
+  const paid = await w.call('POST', '/payments', { photos: PHOTOS, clientCode: '705955', amount: 59000, method: 'cash', trips: 1, orderNos: ['722943'] });
+  assert.equal(paid.status, 201, JSON.stringify(paid.body));
+  const after = (await w.call('GET', '/orders/lookup', undefined, { nos: '722943,708949' })).body.items;
+  assert.deepEqual(after.map((i: any) => [i.no, i.status, i.paidBy]), [['722943', 'paid', after[0].paidBy], ['708949', 'unpaid', undefined]]);
+  assert.ok(after[0].paidBy);
+  const order = (await owner.call('GET', '/orders', undefined, { q: '722943' })).body.items[0];
+  assert.equal(order.payment_id, paid.body.payment.id);
+  // A payment by another client with this number does not take the order; the number still counts as paid.
+  await w.call('POST', '/payments', { photos: PHOTOS, clientCode: '111111', amount: 1000, method: 'cash', trips: 1, orderNos: ['708949'] });
+  assert.equal((await owner.call('GET', '/orders', undefined, { q: '708949' })).body.items[0].payment_id, null);
+  assert.equal((await w.call('GET', '/orders/lookup', undefined, { nos: '708949' })).body.items[0].status, 'paid');
+  // Cancelling the payment makes the order owed again.
+  owner.branch = 0;
+  assert.equal((await owner.call('POST', `/payments/${paid.body.payment.id}/void`, { reason: 'test' })).status, 200);
+  assert.equal((await w.call('GET', '/orders/lookup', undefined, { nos: '722943' })).body.items[0].status, 'unpaid');
 });
 
 test('mixed payment: part cash, part card, saved as two payments', async () => {
