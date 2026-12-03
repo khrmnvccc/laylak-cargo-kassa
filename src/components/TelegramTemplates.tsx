@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { monthFileName } from '../lib/fileMonth';
 import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, HandCoins, Image as ImageIcon, LogIn, LogOut, PencilLine, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import { EXPENSE_CATEGORIES } from '../lib/expenses';
@@ -86,7 +87,7 @@ export function Bubble({ html, photo, files, at }: { html: string; photo?: boole
             : <div className="text-[13px] italic text-[#8a9aa9]">Matn boʻsh</div>}
           <div className="mt-1 text-right text-[11px] text-[#8a9aa9]">{at ?? '19:05'}</div>
         </div>
-        {files && ['kassa_naxt.xlsx', 'kassa_karta.xlsx', 'otchyot.xlsx', 'laylak-zaxira.json.gz'].map((f) => (
+        {files && [monthFileName('kassa_naxt'), monthFileName('kassa_karta'), monthFileName('otchyot'), 'laylak-zaxira.json.gz'].map((f) => (
           <div key={f} className="flex max-w-[300px] items-center gap-2.5 rounded-xl bg-white px-3 py-1.5 text-[13px] text-[#2a7ab8] shadow-sm">
             <span className="flex size-7 items-center justify-center rounded-full bg-[#2aabee] text-white"><FileSpreadsheet className="size-3.5" /></span>{f}
           </div>
