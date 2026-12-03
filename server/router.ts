@@ -2496,6 +2496,31 @@ route('PUT', '/entry', 'user', async (ctx) => {
   return { entry };
 });
 
+// The month the Excel files are named after ("kassa_naxt_Dekabr_2026.xlsx"). One for everyone: it moves on only
+// when someone presses "Yangi oy", on any device, and the Telegram copies use it too. Unset: the current month.
+const EXCEL_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+async function excelMonth(): Promise<string | null> {
+  const rows = await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'excel_month'`);
+  const m = rows[0]?.value?.month;
+  return typeof m === 'string' && EXCEL_MONTH_RE.test(m) ? m : null;
+}
+const EXCEL_MONTH_NAMES = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr'];
+/** "kassa_naxt" + "2026-12" → "kassa_naxt_Dekabr_2026.xlsx" (same names as the site's downloads). */
+const excelFileName = (base: string, month: string) => `${base}_${EXCEL_MONTH_NAMES[Number(month.slice(5, 7)) - 1]}_${month.slice(0, 4)}.xlsx`;
+
+route('GET', '/excel-month', 'user', async () => ({ month: await excelMonth() }));
+route('PUT', '/excel-month', 'user', async (ctx) => {
+  const month = String(ctx.body?.month ?? '');
+  if (!EXCEL_MONTH_RE.test(month)) throw new HttpError(400, 'Oy notoʻgʻri');
+  await query(
+    `INSERT INTO app_meta (key, value) VALUES ('excel_month', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify({ month })],
+  );
+  await audit(null, ctx.user, 'excel_month_set', 'excel_month', null, { month });
+  return { month };
+});
+
 // The site's name, colour, logo and corners. Read before signing in too, so the sign-in page looks right.
 route('GET', '/brand', 'public', async () => {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'brand'`);
@@ -2889,9 +2914,10 @@ async function sendDailyReport(date: string) {
   const span = from === date ? dayLabel(date) : `${dayLabel(from)} – ${dayLabel(date)}`;
   try {
     const books = await reportWorkbooks(from, date);
-    await sendDocument(books.kassaCash, `kassa_naxt_${from}_${date}.xlsx`, `📗 1-kassa (naqd) · ${span}`);
-    await sendDocument(books.kassaCard, `kassa_karta_${from}_${date}.xlsx`, `📗 2-kassa (karta) · ${span}`);
-    await sendDocument(books.operations, `otchyot_${from}_${date}.xlsx`, `📘 Otchyot · ${span}\n${books.payments} ta toʻlov`);
+    const month = (await excelMonth().catch(() => null)) ?? date.slice(0, 7);
+    await sendDocument(books.kassaCash, excelFileName('kassa_naxt', month), `📗 1-kassa (naqd) · ${span}`);
+    await sendDocument(books.kassaCard, excelFileName('kassa_karta', month), `📗 2-kassa (karta) · ${span}`);
+    await sendDocument(books.operations, excelFileName('otchyot', month), `📘 Otchyot · ${span}\n${books.payments} ta toʻlov`);
   } catch (error) {
     // The report itself already went out; a failed file must not stop the backup or resend the report.
     console.error('Daily Excel failed', error);
