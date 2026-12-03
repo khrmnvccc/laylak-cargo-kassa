@@ -7,7 +7,7 @@ android {
     compileSdk 34
     defaultConfig {
         applicationId 'uz.laylak.kassa'
-        minSdk 21
+        minSdk 24  // Android 7.0+: APK faqat v2 imzo bilan imzolanadi
         targetSdk 34
         versionCode 1
         versionName '1.0'
