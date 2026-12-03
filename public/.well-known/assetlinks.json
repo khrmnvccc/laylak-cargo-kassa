@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "uz.laylak.kassa",
+      "sha256_cert_fingerprints": ["E7:52:42:86:D6:F4:DD:22:71:8D:38:43:E9:F9:81:24:64:8E:49:D6:E5:86:64:4B:13:E3:F8:47:7B:07:F5:78"]
+    }
+  }
+]
