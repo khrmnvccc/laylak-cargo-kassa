@@ -1,0 +1,38 @@
+# Builds the Android app (android/) as an UNSIGNED release APK and attaches it to a draft GitHub
+# release "android-v<versionCode>". It is signed afterwards with the kassa's own key, which is
+# never stored in this public repository.
+name: Android APK
+
+on:
+  push:
+    paths: ['android/**', '.github/workflows/android-apk.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build unsigned release APK
+        working-directory: android
+        run: gradle --no-daemon assembleRelease
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=$(grep -oP "versionCode \K\d+" android/app/build.gradle)
+          tag="android-v${code}-${GITHUB_SHA::7}"
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk laylak-kassa-unsigned.apk
+          gh release create "$tag" laylak-kassa-unsigned.apk --draft --target "$GITHUB_SHA" \
+            --title "Laylak Kassa Android (imzolanmagan) $tag" --notes "Imzolanmagan APK. Oʻrnatishdan oldin kassa kaliti bilan imzolanadi."

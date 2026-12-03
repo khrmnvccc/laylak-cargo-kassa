@@ -1,0 +1,26 @@
+plugins { id 'com.android.application' }
+
+// Android ilova: saytni (https://laylak-cargo-kassa-fc6x.vercel.app) toʻliq ekranda Chrome orqali ochadi (Trusted Web Activity).
+// Sayt yangilansa ilovani qayta yigʻish shart emas. versionCode faqat ilovaning oʻzi oʻzgarganda oshiriladi.
+android {
+    namespace 'uz.laylak.kassa'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'uz.laylak.kassa'
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}
