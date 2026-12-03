@@ -11,6 +11,7 @@ import { DateRangePicker, presetRange, type Range } from '../components/DateRang
 import { PaymentsTable } from '../components/PaymentsTable';
 import { ImportPayments } from '../components/ImportPayments';
 import { PrintButton } from '../components/PrintButton';
+import { FileMonthChip } from '../components/FileMonth';
 import { useAuth } from '../lib/auth';
 import { printOperations } from '../lib/reports';
 import { Button, Card, CardBreakdown, EmptyState, ErrorState, IconButton, Input, PageHeader, Segmented, Select, SkeletonRows, cx, useToast } from '../components/ui';
@@ -76,7 +77,7 @@ export default function Operations({ params }: { params: URLSearchParams }) {
         all.push(...chunk.items);
         if (chunk.items.length < 500) break;
       }
-      await downloadOtchyotXlsx(range.from, range.to, all);
+      await downloadOtchyotXlsx(all);
     } catch (e) {
       toast({ tone: 'error', title: 'Eksport qilinmadi', description: (e as Error).message });
     } finally {
@@ -93,6 +94,7 @@ export default function Operations({ params }: { params: URLSearchParams }) {
         actions={<>
           {can(user, 'payments.import') && <Button icon={<Upload className="size-4" />} onClick={() => setImporting(true)}>Hisobotni yuklash</Button>}
           <Button icon={<Download className="size-4" />} loading={exporting} onClick={exportXlsx} disabled={!data?.count}>Excel</Button>
+          <FileMonthChip files={['otchyot']} />
           <PrintButton disabled={!data?.count} run={() => printOperations(filters, [method === 'card_all' ? 'Karta (hammasi)' : method !== 'all' && methodLabel(method), status === 'voided' ? 'bekor qilinganlar' : status === 'all' ? 'faol va bekor qilinganlar' : '', debounced && `qidiruv: ${debounced}`].filter(Boolean).join(' · '), user.full_name)} />
         </>}
       />
