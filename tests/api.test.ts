@@ -1363,6 +1363,9 @@ test('"Kassani 0 qilish": both kassas go to 0 without deleting anything, and the
   assert.equal((await owner.call('POST', '/kassa/zero', { confirm: true, mode: 'day', date: '2999-01-01' })).status, 400);
   const month = (await owner.call('GET', '/balance/month', undefined, { from: today, to: today })).body;
   assert.deepEqual(month.opening, { cash: 0, card: 0 });
+  // The monthly report of this month starts on that day too.
+  const plan = (await owner.call('GET', '/telegram/monthly-date', undefined, { month: today.slice(0, 7) })).body;
+  assert.equal(plan.from, today.slice(8) === '01' ? `${today.slice(0, 7)}-01` : today);
 });
 
 test('owner wipes the data and starts afresh: staff and settings stay', async () => {
