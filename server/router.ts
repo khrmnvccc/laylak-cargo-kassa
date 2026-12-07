@@ -2991,9 +2991,17 @@ async function sendDailyReport(date: string) {
   try {
     const books = await reportWorkbooks(from, date);
     const month = (await excelMonth().catch(() => null)) ?? date.slice(0, 7);
-    await sendDocument(books.kassaCash, excelFileName('kassa_naxt', month), `📗 1-kassa (naqd) · ${span}`);
-    await sendDocument(books.kassaCard, excelFileName('kassa_karta', month), `📗 2-kassa (karta) · ${span}`);
-    await sendDocument(books.operations, excelFileName('otchyot', month), `📘 Otchyot · ${span}\n${books.payments} ta toʻlov`);
+    // Each file on its own: one that fails does not keep the others from going.
+    const files: Array<[Buffer, string, string]> = [
+      [books.kassaCash, excelFileName('kassa_naxt', month), `📗 1-kassa (naqd) · ${span}`],
+      [books.kassaCard, excelFileName('kassa_karta', month), `📗 2-kassa (karta) · ${span}`],
+      [books.operations, excelFileName('otchyot', month), `📘 Otchyot · ${span}\n${books.payments} ta toʻlov`],
+    ];
+    const failed: string[] = [];
+    for (const [data, name, caption] of files) {
+      try { await sendDocument(data, name, caption); } catch (error) { console.error('Daily Excel failed', name, error); failed.push(name); }
+    }
+    if (failed.length) await sendMessage(`⚠️ Yuborilmadi: ${failed.join(', ')}. Saytdagi Balans va Operatsiyalar sahifasidan yuklab olsa boʻladi.`).catch(() => {});
   } catch (error) {
     // The report itself already went out; a failed file must not stop the backup or resend the report.
     console.error('Daily Excel failed', error);
