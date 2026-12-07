@@ -1332,6 +1332,39 @@ test('ticked orders are taken off the list together, paid ones stay', async () =
   assert.deepEqual(left.map((o: any) => o.id), [orders[2].id]);
 });
 
+test('"Kassani 0 qilish": both kassas go to 0 without deleting anything, and the books start that day', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  const counts = (await owner.call('GET', '/system')).body.counts;
+  const balance = async () => Object.fromEntries((await owner.call('GET', '/balance', undefined, { date: today })).body.sources.map((s: any) => [s.source, Number(s.current)]));
+  const before = await balance();
+  assert.ok(before.cash !== 0 || before.card !== 0, 'some money to zero');
+  const worker = new Client();
+  const staff = (await owner.call('GET', '/staff')).body.items.find((s: any) => s.role !== 'owner' && s.is_active);
+  if (staff) {
+    await worker.call('POST', '/auth/login', { username: staff.username, password: 'password123' });
+    if (worker.cookie) assert.equal((await worker.call('POST', '/kassa/zero', { confirm: true })).status, 403, 'owner only');
+  }
+  assert.equal((await owner.call('POST', '/kassa/zero', {})).status, 400, 'needs confirming');
+
+  const res = await owner.call('POST', '/kassa/zero', { confirm: true, mode: 'now' });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(await balance(), { cash: 0, card: 0 });
+  const after = (await owner.call('GET', '/system')).body.counts;
+  assert.equal(after.payments, counts.payments, 'no payment deleted');
+  assert.equal(after.expenses, counts.expenses, 'no expense deleted');
+  assert.equal((await owner.call('GET', '/kassa/start')).body.start.date, today);
+  assert.equal((await owner.call('GET', '/excel-month')).body.month, today.slice(0, 7));
+  // Pressed again: nothing left to zero, no new correction.
+  assert.equal((await owner.call('POST', '/kassa/zero', { confirm: true })).body.zeroed.length, 0);
+  // Start of a day: the balance before that day is 0, the day's own money stays.
+  const day = await owner.call('POST', '/kassa/zero', { confirm: true, mode: 'day', date: today });
+  assert.equal(day.status, 200, JSON.stringify(day.body));
+  assert.equal((await owner.call('POST', '/kassa/zero', { confirm: true, mode: 'day', date: '2999-01-01' })).status, 400);
+  const month = (await owner.call('GET', '/balance/month', undefined, { from: today, to: today })).body;
+  assert.deepEqual(month.opening, { cash: 0, card: 0 });
+});
+
 test('owner wipes the data and starts afresh: staff and settings stay', async () => {
   const owner = new Client();
   await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });

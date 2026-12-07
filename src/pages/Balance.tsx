@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { Ban, ChevronLeft, ChevronRight, FileSpreadsheet, Minus, Plus, Scale, Upload, Wallet } from 'lucide-react';
+import { Ban, ChevronLeft, ChevronRight, CircleOff, FileSpreadsheet, Minus, Plus, Scale, Upload, Wallet } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { printBalance } from '../lib/reports';
@@ -8,6 +8,7 @@ import { PrintButton } from '../components/PrintButton';
 import { FileMonthBar } from '../components/FileMonth';
 import { ImportKassa } from '../components/ImportKassa';
 import { useApi, useLive } from '../lib/live';
+import { monthTitle, setFileMonth } from '../lib/fileMonth';
 import { addDays, formatDate, groupDigits, methodColor, methodLabel, money, nowMs, rangeLabel, startOfMonth, timeOf, todayTashkent, weekday } from '../lib/format';
 import { downloadKassaBook } from '../lib/excel';
 import { can, kassaSources } from '../lib/perms';
@@ -46,7 +47,7 @@ export default function Balance() {
   const todays = useApi<BalanceReport>(date === today ? null : '/balance', { date: today }, { keep: true });
   const recent = (date === today ? data : todays.data || data)?.recent;
   const [openDay, setOpenDay] = useState<string | null>(null);
-  const [modal, setModal] = useState<'expense' | 'adjust' | 'import' | 'month' | Expense | null>(null);
+  const [modal, setModal] = useState<'expense' | 'adjust' | 'import' | 'month' | 'zero' | Expense | null>(null);
   const [draft, setDraft] = useState<ExpenseDraft | null>(null);
   // A page left open overnight moves on to the new day instead of staying on yesterday.
   const [shownToday, setShownToday] = useState(today);
@@ -71,6 +72,7 @@ export default function Balance() {
           <Button icon={<FileSpreadsheet className="size-4" />} onClick={() => setModal('month')}>Kassa Excel</Button>
           <PrintButton disabled={!data} run={() => data && printBalance(data, user.full_name)} />
           {can(user, 'kassa.adjust') && <Button icon={<Scale className="size-4" />} onClick={() => setModal('adjust')}>Qoldiqni tuzatish</Button>}
+          {user.role === 'owner' && <Button icon={<CircleOff className="size-4" />} onClick={() => setModal('zero')}>Kassani 0 qilish</Button>}
           {can(user, 'expenses.create') && <Button variant="primary" icon={<Minus className="size-4" />} onClick={() => setModal('expense')}>Rasxod qoʻshish</Button>}
         </>}
       />
@@ -290,6 +292,7 @@ export default function Balance() {
       {modal === 'expense' && <ExpenseForm allowed={allowed} draft={draft} onClose={() => { setModal(null); setDraft(null); }} onFailed={(d) => { setDraft(d); setModal('expense'); }} />}
       {modal === 'month' && <MonthExport allowed={allowed} onClose={() => setModal(null)} />}
       {modal === 'import' && <ImportKassa allowed={allowed} categoryLabel={categoryLabel} onClose={() => setModal(null)} />}
+      {modal === 'zero' && <ZeroKassa sources={sources} both={both} onClose={() => setModal(null)} />}
       {modal === 'adjust' && <AdjustForm allowed={allowed} sources={sources} onClose={() => setModal(null)} />}
       {modal && typeof modal === 'object' && <ExpenseDetail expense={modal} onClose={() => setModal(null)} onSaved={setModal} />}
     </>
@@ -418,8 +421,14 @@ function MonthExport({ allowed, onClose }: { allowed: Array<'cash' | 'card'>; on
     { label: 'Oʻtgan oy', from: startOfMonth(lastMonthEnd), to: lastMonthEnd },
     { label: 'Oxirgi 30 kun', from: addDays(today, -29), to: today },
   ];
+  // After "Kassani 0 qilish" this month's books start on that day.
+  const zero = useApi<{ start: KassaStart | null }>('/kassa/start').data?.start?.date;
+  const zeroDay = zero && zero > startOfMonth(today) && zero <= today ? zero : null;
+  if (zeroDay) quick.unshift({ label: `${Number(zeroDay.slice(8))}-dan (0 qilingan)`, from: zeroDay, to: today });
   const [from, setFrom] = useState(quick[0].from);
   const [to, setTo] = useState(today);
+  const [seenZero, setSeenZero] = useState<string | null>(null);
+  if (zeroDay && seenZero !== zeroDay) { setSeenZero(zeroDay); if (from === startOfMonth(today)) setFrom(zeroDay); }
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState<'cash' | 'card'>(allowed[0] ?? 'cash');
   const valid = Boolean(from && to && from <= to && to <= today);
@@ -462,6 +471,71 @@ function MonthExport({ allowed, onClose }: { allowed: Array<'cash' | 'card'>; on
         </div>
         <p className="text-xs text-ink-3">{valid ? rangeLabel(from, to) : 'Sanalarni tanlang'}. Birinchi kunning “bor boʻlgan summa”si — oʻsha kun boshidagi qoldiq.</p>
         <FileMonthBar files={[source === 'cash' ? 'kassa_naxt' : 'kassa_karta']} />
+      </div>
+    </Modal>
+  );
+}
+
+interface KassaStart { date: string; at: string; mode: 'now' | 'day'; by: string | null }
+
+/**
+ * "Kassani 0 qilish" (owner): both kassas start again from 0. Nothing is deleted: one correction per kassa
+ * brings the balance to 0, and the Excel files (site and evening report) start from that day.
+ */
+function ZeroKassa({ sources, both, onClose }: { sources: SourceBalance[]; both: boolean; onClose: () => void }) {
+  const { bump } = useLive();
+  const toast = useToast();
+  const today = todayTashkent();
+  const [mode, setMode] = useState<'now' | 'day'>('now');
+  const [day, setDay] = useState(today);
+  const [busy, setBusy] = useState(false);
+  const last = useApi<{ start: KassaStart | null }>('/kassa/start').data?.start;
+
+  async function save() {
+    setBusy(true);
+    try {
+      const date = mode === 'day' ? day : today;
+      await api('/kassa/zero', { method: 'POST', body: { confirm: true, mode, date } });
+      setFileMonth(date.slice(0, 7));
+      toast({ tone: 'success', title: 'Kassa 0 qilindi', description: `Hisob ${formatDate(date)} dan boshlanadi. Hech narsa oʻchmadi.` });
+      bump();
+      onClose();
+    } catch (e) {
+      toast({ tone: 'error', title: 'Bajarilmadi', description: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal open onClose={() => !busy && onClose()} title="Kassani 0 qilish" size="sm"
+      description="1-kassa va 2-kassa qoldigʻi 0 boʻladi. Eski toʻlov va rasxodlar oʻchmaydi."
+      footer={<><Button onClick={onClose} disabled={busy}>Bekor</Button><Button variant="primary" loading={busy} onClick={save} icon={<CircleOff className="size-4" />}>0 qilish</Button></>}>
+      <div className="space-y-4">
+        {both && (
+          <div className="space-y-1.5 rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-sm">
+            {sources.map((s) => (
+              <div key={s.source} className="flex items-center justify-between">
+                <span className="text-ink-3">{accountLabel(s.source)}</span>
+                <span className="font-semibold text-ink num">{money(s.current)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <Segmented className="flex w-full" value={mode} onChange={setMode}
+          options={[{ value: 'now' as const, label: 'Hozir' }, { value: 'day' as const, label: 'Kun boshidan' }]} />
+        {mode === 'day' ? (
+          <Field label="Qaysi kun boshida 0 boʻlsin" htmlFor="zero-day" hint="Shu kungi toʻlov va rasxodlar yangi hisobga kiradi">
+            <DatePicker id="zero-day" value={day} max={today} onChange={setDay} className="w-full" />
+          </Field>
+        ) : (
+          <p className="text-sm text-ink-2">Hozir kassada bor pul 0 boʻladi. Bundan keyingi toʻlov va rasxodlar yangi hisobga yoziladi.</p>
+        )}
+        <Alert tone="warn">
+          Excel fayllar ({monthTitle((mode === 'day' ? day : today).slice(0, 7))} nomi bilan) va kechki hisobotdagi fayllar shu kundan boshlanadi.
+          Masalan, 4-dekabrda bossangiz, 10-dekabrdagi hisobot 4-dekabrdan boshlanadi.
+        </Alert>
+        {last && <p className="text-xs text-ink-3">Oxirgi marta: {formatDate(last.date)}{last.by ? ` · ${last.by}` : ''}</p>}
       </div>
     </Modal>
   );

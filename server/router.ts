@@ -2196,6 +2196,66 @@ route('POST', '/adjustments', 'kassa', async (ctx) => {
   return { status: 201, body: { adjustment } };
 });
 
+// "Kassani 0 qilish" (owner): both kassas, in every branch, start again from 0 without deleting anything.
+// It is one balance correction per kassa and branch (the old payments and expenses stay as they were), and the
+// day is kept in app_meta 'kassa_start', so the evening Excel files and the Kassa Excel start from that day.
+// 'now': what is in the kassa right now becomes 0. 'day': the kassa is 0 at the start of the chosen day.
+async function kassaStart(): Promise<{ date: string; at: string; mode: 'now' | 'day'; by: string | null } | null> {
+  const rows = await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'kassa_start'`);
+  const v = rows[0]?.value;
+  return v && typeof v.date === 'string' && DATE_RE.test(v.date) ? v : null;
+}
+
+route('GET', '/kassa/start', 'kassa', async () => ({ start: await kassaStart() }));
+
+route('POST', '/kassa/zero', 'owner', async (ctx) => {
+  const b = ctx.body || {};
+  if (b.confirm !== true) throw new HttpError(400, 'Tasdiqlang');
+  const mode: 'now' | 'day' = b.mode === 'day' ? 'day' : 'now';
+  const today = todayTashkent();
+  const date = mode === 'day' && DATE_RE.test(String(b.date || '')) ? String(b.date) : today;
+  if (date > today) throw new HttpError(400, 'Kelajakdagi sana tanlab boʻlmaydi');
+  if (date < addDays(today, -365)) throw new HttpError(400, 'Sana juda eski');
+  // 'day': one second before the day starts, like an opening balance from a kassa book.
+  const at = mode === 'day'
+    ? new Date((await query<{ at: string }>(`SELECT (($1::date)::timestamp AT TIME ZONE '${TZ}' - interval '1 second') AS at`, [date]))[0].at).toISOString()
+    : new Date().toISOString();
+  const note = mode === 'day' ? `Kassa 0 qilindi (${dayLabel(date)} boshidan)` : `Kassa 0 qilindi (${dayLabel(date)})`;
+  const result = await transaction(async (db) => {
+    const before = await db.query(
+      `SELECT source, branch_id::int AS branch_id, COALESCE(SUM(income - expense + adjustment), 0)::bigint AS balance
+         FROM (${LEDGER_SQL}) l WHERE at <= $1::timestamptz GROUP BY source, branch_id`,
+      [at],
+    );
+    const zeroed: Array<{ source: string; branch_id: number; amount: number }> = [];
+    for (const r of before.rows) {
+      const amount = -Number(r.balance);
+      if (!amount) continue;
+      await db.query(
+        `INSERT INTO balance_adjustments (source, amount, note, at, created_by, created_by_name, branch_id)
+         VALUES ($1, $2, $3, $4::timestamptz, $5, $6, $7)`,
+        [r.source, amount, note, at, ctx.user!.id, ctx.user!.full_name, r.branch_id],
+      );
+      zeroed.push({ source: r.source, branch_id: r.branch_id, amount });
+    }
+    const start = { date, at, mode, by: ctx.user!.full_name };
+    await db.query(
+      `INSERT INTO app_meta (key, value) VALUES ('kassa_start', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify(start)],
+    );
+    // The Excel files of that month carry its name from now on ("kassa_naxt_Dekabr_2026.xlsx").
+    await db.query(
+      `INSERT INTO app_meta (key, value) VALUES ('excel_month', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify({ month: date.slice(0, 7) })],
+    );
+    await audit(db, ctx.user, 'kassa_zero', 'kassa', null, { date, mode, zeroed });
+    return { start, zeroed };
+  });
+  return result;
+});
+
 // ---------- attendance ----------
 
 interface Office { lat: number; lng: number; radius: number }
@@ -2882,7 +2942,10 @@ async function kassaPeriodStart(date: string) {
     [date],
   );
   const after = rows[0]?.day ? addDays(rows[0].day, 1) : KASSA_FROM;
-  const start = after > KASSA_FROM ? after : KASSA_FROM;
+  let start = after > KASSA_FROM ? after : KASSA_FROM;
+  // "Kassani 0 qilish": the files start on the day the kassa was set to 0.
+  const zero = (await kassaStart().catch(() => null))?.date;
+  if (zero && zero <= date && zero > start) start = zero;
   return start > date ? date : start < addDays(date, -365) ? addDays(date, -365) : start;
 }
 
