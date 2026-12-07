@@ -97,7 +97,8 @@ export async function tg(token: string, method: string, body: Record<string, unk
       ...(body instanceof FormData ? { body } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch {
+  } catch (error) {
+    console.error(`Telegram ${method} fetch failed`, (error as { cause?: unknown })?.cause ?? error);
     throw new HttpError(502, 'Telegram bilan aloqa boʻlmadi. Birozdan keyin qayta urinib koʻring');
   }
   const data = (await res.json().catch(() => null)) as { ok?: boolean; result?: unknown; description?: string; parameters?: { migrate_to_chat_id?: number } } | null;
@@ -165,8 +166,16 @@ export async function sendDocument(data: Buffer, filename: string, caption: stri
   form.append('caption', caption);
   form.append('parse_mode', 'HTML');
   form.append('document', new Blob([new Uint8Array(data)]), filename);
-  await tg(config.token, 'sendDocument', form, 60_000);
-  return true;
+  // A file upload sometimes loses its connection to Telegram midway; try again twice before giving up.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await tg(config.token, 'sendDocument', form, 60_000);
+      return true;
+    } catch (error) {
+      if (attempt >= 3 || !(error instanceof HttpError) || error.message.startsWith('Telegram rad etdi') || error.status !== 502) throw error;
+      await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
+  }
 }
 
 /** Best-effort alert (for example a cancelled payment) to the owner and the group: never fails or slows the request much. */
