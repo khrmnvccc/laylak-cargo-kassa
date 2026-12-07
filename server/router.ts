@@ -2196,6 +2196,73 @@ route('POST', '/adjustments', 'kassa', async (ctx) => {
   return { status: 201, body: { adjustment } };
 });
 
+// "Kassani 0 qilish" (owner): both kassas, in every branch, start again from 0 without deleting anything.
+// It is one balance correction per kassa and branch (the old payments and expenses stay as they were), and the
+// day is kept in app_meta 'kassa_start', so the evening Excel files and the Kassa Excel start from that day.
+// 'now': what is in the kassa right now becomes 0. 'day': the kassa is 0 at the start of the chosen day.
+async function kassaStart(): Promise<{ date: string; at: string; mode: 'now' | 'day'; by: string | null } | null> {
+  const rows = await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'kassa_start'`);
+  const v = rows[0]?.value;
+  return v && typeof v.date === 'string' && DATE_RE.test(v.date) ? v : null;
+}
+
+route('GET', '/kassa/start', 'kassa', async () => ({ start: await kassaStart() }));
+
+route('POST', '/kassa/zero', 'owner', async (ctx) => {
+  const b = ctx.body || {};
+  if (b.confirm !== true) throw new HttpError(400, 'Tasdiqlang');
+  const mode: 'now' | 'day' = b.mode === 'day' ? 'day' : 'now';
+  const today = todayTashkent();
+  const date = mode === 'day' && DATE_RE.test(String(b.date || '')) ? String(b.date) : today;
+  if (date > today) throw new HttpError(400, 'Kelajakdagi sana tanlab boʻlmaydi');
+  if (date < addDays(today, -365)) throw new HttpError(400, 'Sana juda eski');
+  // 'day': one second before the day starts, like an opening balance from a kassa book.
+  const at = mode === 'day'
+    ? new Date((await query<{ at: string }>(`SELECT (($1::date)::timestamp AT TIME ZONE '${TZ}' - interval '1 second') AS at`, [date]))[0].at).toISOString()
+    : new Date().toISOString();
+  const note = mode === 'day' ? `Kassa 0 qilindi (${dayLabel(date)} boshidan)` : `Kassa 0 qilindi (${dayLabel(date)})`;
+  const result = await transaction(async (db) => {
+    const before = await db.query(
+      `SELECT source, branch_id::int AS branch_id, COALESCE(SUM(income - expense + adjustment), 0)::bigint AS balance
+         FROM (${LEDGER_SQL}) l WHERE at <= $1::timestamptz GROUP BY source, branch_id`,
+      [at],
+    );
+    const zeroed: Array<{ source: string; branch_id: number; amount: number }> = [];
+    for (const r of before.rows) {
+      const amount = -Number(r.balance);
+      if (!amount) continue;
+      await db.query(
+        `INSERT INTO balance_adjustments (source, amount, note, at, created_by, created_by_name, branch_id)
+         VALUES ($1, $2, $3, $4::timestamptz, $5, $6, $7)`,
+        [r.source, amount, note, at, ctx.user!.id, ctx.user!.full_name, r.branch_id],
+      );
+      zeroed.push({ source: r.source, branch_id: r.branch_id, amount });
+    }
+    const start = { date, at, mode, by: ctx.user!.full_name };
+    await db.query(
+      `INSERT INTO app_meta (key, value) VALUES ('kassa_start', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify(start)],
+    );
+    // The Excel files of that month carry its name from now on ("kassa_naxt_Dekabr_2026.xlsx").
+    await db.query(
+      `INSERT INTO app_meta (key, value) VALUES ('excel_month', $1::jsonb)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify({ month: date.slice(0, 7) })],
+    );
+    // The monthly report of that month starts on that day too: a "from" day picked earlier gives way to it.
+    const plans = (await db.query(`SELECT value FROM app_meta WHERE key = 'monthly_report_dates'`)).rows[0]?.value?.dates;
+    const plan = plans?.[date.slice(0, 7)];
+    if (plan && typeof plan === 'object' && plan.from) {
+      delete plan.from;
+      await db.query(`UPDATE app_meta SET value = $1::jsonb, updated_at = NOW() WHERE key = 'monthly_report_dates'`, [JSON.stringify({ dates: plans })]);
+    }
+    await audit(db, ctx.user, 'kassa_zero', 'kassa', null, { date, mode, zeroed });
+    return { start, zeroed };
+  });
+  return result;
+});
+
 // ---------- attendance ----------
 
 interface Office { lat: number; lng: number; radius: number }
@@ -2732,7 +2799,10 @@ async function monthlyDates(): Promise<Record<string, MonthlyPlan>> {
 }
 const monthlyDueAt = (month: string, dates: Record<string, MonthlyPlan>) => dates[month]?.at || `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`;
 /** Which days a month's report covers: the owner's pick, or the whole month. */
-const monthlyRange = (month: string, dates: Record<string, MonthlyPlan>) => ({ from: dates[month]?.from || `${month}-01`, to: dates[month]?.to || monthLastDay(month) });
+/** Where a month's report starts by default: its 1st, or the day the kassa was set to 0 ("Kassani 0 qilish") in that month. */
+const monthStart = (month: string, zero: string | null) => (zero && zero.slice(0, 7) === month && zero > `${month}-01` ? zero : `${month}-01`);
+const zeroDay = async () => (await kassaStart().catch(() => null))?.date ?? null;
+const monthlyRange = (month: string, dates: Record<string, MonthlyPlan>, zero: string | null) => ({ from: dates[month]?.from || monthStart(month, zero), to: dates[month]?.to || monthLastDay(month) });
 const monthlyCustom = (month: string, dates: Record<string, MonthlyPlan>) => Boolean(dates[month]?.at || dates[month]?.from || dates[month]?.to);
 
 /** Which time each month was last sent for: { sent: { 'YYYY-MM': 'YYYY-MM-DDTHH:MM' } } (the old { month } is read too). */
@@ -2775,7 +2845,7 @@ async function deliverMonthlyReport(): Promise<{ sent: boolean; reason?: string;
     monthlySentFor = key;
     if (!claimed.length) { reason = 'already-sent'; continue; }
     try {
-      const result = await sendMonthlyReport(month, monthlyRange(month, dates));
+      const result = await sendMonthlyReport(month, monthlyRange(month, dates, await zeroDay()));
       return result === 'sent' ? { sent: true, month } : { sent: false, reason: result, month };
     } catch (error) {
       monthlySentFor = null;
@@ -2795,11 +2865,11 @@ route('GET', '/telegram/monthly-date', 'owner', async (ctx) => {
   if (!MONTH_RE.test(month)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
   const dates = await monthlyDates();
   const sent = await monthlySent();
-  return { ...monthlyPlanView(month, dates), sentAt: sent[month] ?? null };
+  return { ...monthlyPlanView(month, dates, await zeroDay()), sentAt: sent[month] ?? null };
 });
-function monthlyPlanView(month: string, dates: Record<string, MonthlyPlan>) {
-  return { month, at: monthlyDueAt(month, dates), ...monthlyRange(month, dates), custom: monthlyCustom(month, dates),
-    defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`, defaultFrom: `${month}-01`, defaultTo: monthLastDay(month) };
+function monthlyPlanView(month: string, dates: Record<string, MonthlyPlan>, zero: string | null) {
+  return { month, at: monthlyDueAt(month, dates), ...monthlyRange(month, dates, zero), custom: monthlyCustom(month, dates),
+    defaultAt: `${monthLastDay(month)}T${MONTHLY_REPORT_TIME}`, defaultFrom: monthStart(month, zero), defaultTo: monthLastDay(month) };
 }
 /** The days a month's report may cover: from the month before's 1st to 15 days after the month ends, at most 62 days. */
 function checkRange(month: string, from: string, to: string) {
@@ -2825,7 +2895,8 @@ route('PUT', '/telegram/monthly-date', 'owner', async (ctx) => {
     if (at.slice(0, 10) > addDays(monthLastDay(month), 15)) throw new HttpError(400, 'Oy tugaganidan keyin koʻpi bilan 15 kun ichida boʻlsin');
   }
   const dates = await monthlyDates();
-  const plan: MonthlyPlan = { ...(at ? { at } : {}), ...(from && from !== `${month}-01` ? { from } : {}), ...(to && to !== monthLastDay(month) ? { to } : {}) };
+  const zero = await zeroDay();
+  const plan: MonthlyPlan = { ...(at ? { at } : {}), ...(from && from !== monthStart(month, zero) ? { from } : {}), ...(to && to !== monthLastDay(month) ? { to } : {}) };
   if (Object.keys(plan).length) dates[month] = plan; else delete dates[month];
   for (const m of Object.keys(dates)) if (m < prevMonth(thisMonth)) delete dates[m];
   await query(
@@ -2834,7 +2905,7 @@ route('PUT', '/telegram/monthly-date', 'owner', async (ctx) => {
     [JSON.stringify({ dates })],
   );
   await audit(null, ctx.user, 'monthly_date_set', 'telegram', null, { month, at, from, to });
-  return monthlyPlanView(month, dates);
+  return monthlyPlanView(month, dates, zero);
 });
 
 // "Hozir yuborish": the owner sends a month's report whenever they like (this month so far, or an earlier one).
@@ -2843,7 +2914,9 @@ route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
   const month = String(ctx.body?.month ?? today.slice(0, 7)).trim();
   if (!MONTH_RE.test(month) || month > today.slice(0, 7)) throw new HttpError(400, 'Oyni toʻgʻri tanlang');
   // Other days than the whole month: "2-noyabr – 2-dekabr".
-  const range = ctx.body?.from || ctx.body?.to ? { from: String(ctx.body.from ?? `${month}-01`), to: String(ctx.body.to ?? monthLastDay(month)) } : undefined;
+  const start = monthStart(month, await zeroDay());
+  let range = ctx.body?.from || ctx.body?.to ? { from: String(ctx.body.from ?? start), to: String(ctx.body.to ?? monthLastDay(month)) } : undefined;
+  if (!range && start !== `${month}-01`) range = { from: start, to: monthLastDay(month) };
   if (range) { checkRange(month, range.from, range.to); if (range.from > today) throw new HttpError(400, 'Bu kunlar hali kelmagan'); }
   const result = await sendMonthlyReport(month, range);
   if (result === 'off') throw new HttpError(400, 'Oylik hisobot oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
@@ -2882,7 +2955,10 @@ async function kassaPeriodStart(date: string) {
     [date],
   );
   const after = rows[0]?.day ? addDays(rows[0].day, 1) : KASSA_FROM;
-  const start = after > KASSA_FROM ? after : KASSA_FROM;
+  let start = after > KASSA_FROM ? after : KASSA_FROM;
+  // "Kassani 0 qilish": the files start on the day the kassa was set to 0.
+  const zero = (await kassaStart().catch(() => null))?.date;
+  if (zero && zero <= date && zero > start) start = zero;
   return start > date ? date : start < addDays(date, -365) ? addDays(date, -365) : start;
 }
 
