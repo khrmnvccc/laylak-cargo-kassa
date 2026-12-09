@@ -3637,7 +3637,7 @@ async function applyPaidOrders(list: PaidOrder[]) {
       if (paidHere.has(no)) { record.push([no, site.clientCode, site.amount, 'already']); continue; }
       // Not in the kassa yet: it needs a client ID to be added; without one it is tried again next time.
       const code = site.clientCode ? clientCodeOf(site.clientCode) : '';
-      if (!code || !/^[A-Z0-9-]{1,40}$/.test(code) || site.amount > 10_000_000_000) { result.skipped += 1; continue; }
+      if (!code || !/^[A-Z0-9-]{1,40}$/.test(code) || site.amount <= 0 || site.amount > 10_000_000_000) { result.skipped += 1; continue; }
       toAdd.push({
         clientCode: code, clientName: site.clientName, phone: site.phone, orderNo: no, transport: site.transport, note: LAYLAK_NAME,
         places: site.places, weight: site.weight, amount: site.amount, receivedAt: todayTashkent(), prepaid: true,
