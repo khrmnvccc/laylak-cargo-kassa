@@ -68,7 +68,7 @@ export function paidState(f: Map<string, unknown>): boolean | null {
 }
 
 /** One order from the site's list, or null when it has no six-digit order number or no sum. */
-export function readSiteOrder(raw: unknown): (PaidOrder & { paid: boolean | null }) | null {
+export function readSiteOrder(raw: unknown, noSumOk = false): (PaidOrder & { paid: boolean | null }) | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const f = flatten(raw as Record<string, unknown>);
   const asNo = (v: unknown) => String(v ?? '').replace(/[\s#№]/g, '');
@@ -77,10 +77,14 @@ export function readSiteOrder(raw: unknown): (PaidOrder & { paid: boolean | null
   if (!orderNo) return null;
   const clientRaw = pick(f, (k, v) => /client|user|customer|mijoz|code|login|account/.test(k) && CLIENT_RE.test(String(v).trim()))
     ?? pick(f, (_k, v) => typeof v === 'string' && CLIENT_RE.test(v.trim()) && !ORDER_NO_RE.test(v.trim()));
-  const clientCode = String(clientRaw ?? '').trim().toUpperCase();
-  const amountRaw = pick(f, (k, v) => /^(total_?(price|amount|sum|cost)?|amount|price|sum|summa|narx|cost|to_?pay|payment_?amount|paid_?amount|final_?price)$/.test(last(k)) && num(v) > 0);
+  // The admin panel: displayNo "CU-TTT-106514" carries the client code, customer.clientNum its digits.
+  const display = String(pick(f, (k, v) => /display/.test(last(k)) && /[A-Z]{1,6}-\d{3,}/i.test(String(v))) ?? '').match(/([A-Z]{1,6}-\d{3,})$/i)?.[1];
+  const clientNum = pick(f, (k, v) => /client_?num|client_?code|customer_?code/.test(last(k)) && /^\d{3,}$/.test(String(v).trim()));
+  const clientCode = String(clientRaw ?? display ?? clientNum ?? '').trim().toUpperCase();
+  const amountRaw = pick(f, (k, v) => /^(total_?(price|amount|sum|cost)?|amount|price|sum|summa|narx|cost|to_?pay|payment_?amount|paid_?amount|final_?price)$/.test(last(k)) && num(v) > 0)
+    ?? pick(f, (k, v) => /price|amount|sum|total|cost|narx|to_?pay/.test(last(k)) && !/weight|count|qty|places|id$/.test(last(k)) && num(v) > 0);
   const amount = Math.round(num(amountRaw));
-  if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (!Number.isFinite(amount) || amount <= 0) { if (!noSumOk) return null; }
   const name = pick(f, (k, v) => typeof v === 'string' && /(full_?name|fio|^name$|^client_?name$|client\.name|user\.name|customer\.name|first_?name)/.test(k) && !/product|item|city|branch/.test(k));
   const phone = pick(f, (k, v) => /phone|tel/.test(last(k)) && /\d{7,}/.test(String(v).replace(/\D/g, '')));
   const paidAtRaw = pick(f, (k, v) => /^(paid_?at|payment_?date|paid_?date|payed_?at)$/.test(last(k)) && Number.isFinite(Date.parse(String(v))));
@@ -88,7 +92,7 @@ export function readSiteOrder(raw: unknown): (PaidOrder & { paid: boolean | null
   const places = num(pick(f, (k) => /places|quantity|qty|count|joy/.test(last(k))));
   const transport = String(pick(f, (k, v) => /transport|delivery_?type|type|usul/.test(last(k)) && /avia|avto|air|auto|truck|car/i.test(String(v))) ?? '');
   return {
-    orderNo, clientCode, amount, paid: paidState(f),
+    orderNo, clientCode, amount: Number.isFinite(amount) && amount > 0 ? amount : 0, paid: paidState(f),
     clientName: typeof name === 'string' ? name.trim().slice(0, 80) : '',
     phone: phone ? String(phone).slice(0, 30) : '',
     paidAt: paidAtRaw ? new Date(Date.parse(String(paidAtRaw))).toISOString() : null,
@@ -124,7 +128,8 @@ export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidO
   const walk = (v: unknown, depth: number) => {
     if (!v || typeof v !== 'object' || depth > 14) return;
     if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
-    const o = readSiteOrder(v);
+    // On the panel's paid tabs the order number alone is enough to mark it; the sum may be missing.
+    const o = readSiteOrder(v, assumePaid);
     if (o && !done.has(o.orderNo)) {
       done.add(o.orderNo);
       read += 1;
@@ -155,6 +160,25 @@ export function textRows(html: string): Array<Record<string, unknown>> {
     out.push({
       orderNo: m[2], clientCode: m[1], amount: Number(m[4].replace(/\D/g, '')),
       transport: /avia/i.test(between) ? 'Avia' : /avto/i.test(between) ? 'Avto' : '', weight: weight ? weight.replace(',', '.') : undefined,
+    });
+  }
+  return out;
+}
+
+/** Orders written in a page's data that JSON could not read: every "publicOrderNo":"118424" with the fields beside it. */
+export function rawOrders(html: string): Array<Record<string, unknown>> {
+  const text = html.replace(/\\+"/g, '"');
+  const out: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(/"(?:publicOrderNo|orderNo|order_no)":"?(\d{6})\b/g)) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    const near = text.slice(Math.max(0, m.index! - 600), m.index! + 1500);
+    const field = (re: RegExp) => near.match(re)?.[1];
+    out.push({
+      orderNo: m[1],
+      clientCode: field(/"displayNo":"(?:[A-Z]+-)?([A-Z]{1,6}-\d{3,})"/i) ?? field(/"clientNum":"?(\d{3,})/) ?? '',
+      amount: Number(field(/"(?:totalPrice|totalAmount|amount|price|sum|total|toPay)":"?\$?n?(\d+)/i) ?? 0),
     });
   }
   return out;
@@ -202,7 +226,7 @@ async function getData(url: string, init: RequestInit) {
   try { return JSON.parse(text); } catch { /* a page, not JSON */ }
   const data = nextData(text);
   const table = tableRows(text);
-  const rows = table.length ? table : textRows(text);
+  const rows = table.length ? table : textRows(text).length ? textRows(text) : rawOrders(text);
   if (!data.length && !rows.length && !/<html/i.test(text)) throw new Error('laylak.top maʼlumot qaytarmadi (manzil notoʻgʻri boʻlishi mumkin)');
   const title = (text.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim().slice(0, 60);
   const loginPage = /type=["']?password|name=["']?password|\bParol\b/i.test(text);

@@ -2251,7 +2251,7 @@ test('laylak.top admin panel: logs in like the panel, reads the paid tabs\' tabl
 });
 
 test('laylak.top admin panel page: orders are found deep in the page data, or in its plain text when there is no table', async () => {
-  const { paidOrdersIn, textRows, nextData } = await import('../server/laylak.js');
+  const { paidOrdersIn, textRows, nextData, rawOrders } = await import('../server/laylak.js');
   const flight = '0:["$","div",null,{"children":["$","$L5",null,{"initial":{"rows":[{"id":"88f44c2b","orderNumber":"174032","customer":{"fullName":"Jorayev M","code":"TTT-102361"},"pricing":{"total":"$n35400"},"shipping":"AVIA"}]}}]}]';
   const html = `<html><body><script>self.__next_f.push([1,${JSON.stringify(flight + '\n')}])</script></body></html>`;
   const deep = paidOrdersIn({ data: nextData(html) }, true);
@@ -2260,6 +2260,12 @@ test('laylak.top admin panel page: orders are found deep in the page data, or in
   assert.deepEqual(textRows(divs), [{ orderNo: '118424', clientCode: 'TTT-106514', amount: 35400, transport: 'Avia', weight: '0.3' }]);
   const unknown = paidOrdersIn({ data: [{ a: '999999', b: 'x' }] }, true);
   assert.equal(unknown.hint, 'a,b', 'the field names of what looked like an order are told, to fix the reading');
+  // The real panel: publicOrderNo, displayNo "CU-TTT-…", customer.clientNum; a paid tab needs no sum.
+  const panel = { data: [{ id: '7-caf', displayNo: 'CU-TTT-106514', publicOrderNo: '118424', sourceKind: 'native', customer: { customerId: 'dfb', clientNum: '106514' } }] };
+  assert.deepEqual(paidOrdersIn(panel, true).orders.map((o) => [o.orderNo, o.clientCode, o.amount]), [['118424', 'TTT-106514', 0]]);
+  assert.equal(paidOrdersIn(panel, false).orders.length, 0, 'without a sum it is read only on a paid tab');
+  const broken = '<html><script>self.__next_f.push([1,"14:T12,x \\"displayNo\\":\\"CU-TTT-106514\\",\\"publicOrderNo\\":\\"118424\\""])</script></html>';
+  assert.deepEqual(rawOrders(broken), [{ orderNo: '118424', clientCode: 'TTT-106514', amount: 0 }]);
 });
 
 test('an order is corrected in Buyurtmalar; a paid one keeps its sum and client', async () => {
