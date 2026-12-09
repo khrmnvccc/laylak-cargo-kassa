@@ -866,10 +866,11 @@ test('telegram: owner connects a bot, gets void alerts, the evening report and a
     assert.equal(first.body.sent, true);
     assert.deepEqual(sent.map((s) => s.method), ['sendMessage', 'sendDocument', 'sendDocument', 'sendDocument', 'sendDocument']);
     assert.ok(sent.every((x) => Number(x.body.chat_id) === 777), 'report, Excel files and backup go to the owner only');
-    // The two kassa books and the otchyot cover the days since the 8 October inkassa, then comes the backup.
-    const from = day < '2026-10-09' ? day : '2026-10-09';
+    // The two kassa books and the otchyot carry the month's name (PR #115), then comes the backup.
+    const MONTHS = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', 'Iyul', 'Avgust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr'];
+    const fileMonth = `${MONTHS[Number(day.slice(5, 7)) - 1]}_${day.slice(0, 4)}`;
     assert.deepEqual(sent.slice(1).map((x) => x.body.document.name),
-      [`kassa_naxt_${from}_${day}.xlsx`, `kassa_karta_${from}_${day}.xlsx`, `otchyot_${from}_${day}.xlsx`, `laylak-zaxira-${day}.json.gz`]);
+      [`kassa_naxt_${fileMonth}.xlsx`, `kassa_karta_${fileMonth}.xlsx`, `otchyot_${fileMonth}.xlsx`, `laylak-zaxira-${day}.json.gz`]);
     const { default: readXlsx, readSheetNames } = await import('read-excel-file/node');
     const opsFile = Buffer.from(await sent[3].body.document.arrayBuffer());
     const ops = await readXlsx(opsFile, { sheet: 'Лист1' });
