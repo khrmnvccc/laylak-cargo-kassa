@@ -157,8 +157,14 @@ export function nextData(text: string): unknown[] {
   return out;
 }
 
+/** Headers an ordinary Chrome sends, so the panel does not take the kassa for a bot. */
+const BROWSER: Record<string, string> = {
+  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
+  'accept-language': 'uz-UZ,uz;q=0.9,ru;q=0.8,en;q=0.7',
+};
+
 async function getData(url: string, init: RequestInit) {
-  const res = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+  const res = await fetch(url, { ...init, headers: { ...BROWSER, referer: `${new URL(url).origin}/`, ...(init.headers as Record<string, string>) }, redirect: 'manual', signal: AbortSignal.timeout(20_000) });
   if (res.status >= 300 && res.status < 400) throw new Error('laylak.top kirishni soʻradi (login yoki parol notoʻgʻri boʻlishi mumkin)');
   const text = await res.text();
   if (!res.ok) throw new Error(`laylak.top ${res.status}: ${text.slice(0, 200)}`);
@@ -174,13 +180,21 @@ async function login(): Promise<{ token?: string; cookie?: string } | null> {
   const u = process.env.LAYLAK_USERNAME, p = process.env.LAYLAK_PASSWORD;
   if (!u || !p) return null;
   const url = process.env.LAYLAK_LOGIN_URL || new URL('/api/auth/login', process.env.LAYLAK_ORDERS_URL?.split(/[\s,]+/)[0] || PANEL_PAID_TABS[0]).toString();
+  const origin = new URL(url).origin;
   const res = await fetch(url, {
     method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20_000),
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    // The panel checks that the request comes from its own login page, as a browser's does.
+    headers: { ...BROWSER, 'content-type': 'application/json', accept: 'application/json, text/plain, */*', origin, referer: `${origin}/login` },
     body: JSON.stringify({ login: u, password: p, remember: true }),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(res.status === 401 ? 'laylak.top: login yoki parol notoʻgʻri' : `laylak.top kirish ${res.status}`);
+  if (!res.ok) {
+    if (res.status === 401) throw new Error('laylak.top: login yoki parol notoʻgʻri');
+    // What the site said, without any markup, so the reason (a block, a check) can be read on the Buyurtmalar page.
+    const said = text.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const server = [res.headers.get('server'), res.headers.get('cf-ray') ? 'cloudflare' : ''].filter(Boolean).join(', ');
+    throw new Error(`laylak.top kirish ${res.status}${server ? ` (${server})` : ''}${said ? `: ${said}` : ''}`);
+  }
   const cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).filter(Boolean).join('; ');
   let token: string | undefined;
   try {
@@ -228,7 +242,7 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: nu
   const assumePaid = panelOnly() || process.env.LAYLAK_PAID_TABS === '1';
   const session = await login();
   const token = process.env.LAYLAK_TOKEN || session?.token;
-  const headers: Record<string, string> = { accept: 'application/json, text/x-component, text/html' };
+  const headers: Record<string, string> = { accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8' };
   if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
   const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
   if (cookie) headers.cookie = cookie;
