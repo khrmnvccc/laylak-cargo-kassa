@@ -67,3 +67,11 @@ npm run lint    # TypeScript
 npm run build   # production build
 DATABASE_URL=postgres://.../test_db npm test   # API integratsion testlari (faqat test bazada!)
 ```
+
+## laylak.top: toʻlangan buyurtmalar avtomatik
+
+Saytda toʻlangan buyurtmalar har 10 daqiqada Buyurtmalar oynasida “Toʻlangan” (laylak.top) boʻladi; kassaga pul qoʻshilmaydi.
+Kassada yoʻq buyurtma toʻlangan holda qoʻshiladi. Har bir buyurtma raqami bir marta ishlanadi. Vercel → Settings → Environment Variables:
+
+- `LAYLAK_ORDERS_URL`: buyurtmalar roʻyxati (JSON) manzili, `LAYLAK_TOKEN` yoki `LAYLAK_COOKIE` (yoki `LAYLAK_LOGIN_URL` + `LAYLAK_USERNAME` + `LAYLAK_PASSWORD`).
+- `LAYLAK_PUSH_KEY` (ixtiyoriy, 16+ belgi): sayt oʻzi `POST /api/laylak/push` ga `x-laylak-key` bilan toʻlangan buyurtmalarni yuborishi uchun.

@@ -2,11 +2,14 @@
 # report and planned messages go out close to their time even when nobody has the site open.
 # (Vercel's free-plan cron runs only once an hour, anywhere inside that hour.)
 # The endpoint sends each report at most once and only after its time, so extra calls are harmless.
+# The same call also checks laylak.top for newly paid orders (at most once in 10 minutes), so it runs
+# every 10 minutes through the night and morning as well.
 name: Report clock
 
 on:
   schedule:
     - cron: '*/5 7-18 * * *'
+    - cron: '*/10 0-6,19-23 * * *'
   workflow_dispatch:
 
 permissions: {}

@@ -1,0 +1,117 @@
+import { useState } from 'react';
+import { CheckCircle2, Globe, RefreshCw, TriangleAlert } from 'lucide-react';
+import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { useApi, useLive } from '../lib/live';
+import { dateTime, money } from '../lib/format';
+import { Button, Modal, Segmented, useToast } from './ui';
+
+interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number }
+interface Info {
+  settings: { enabled: boolean };
+  configured: boolean;
+  pushReady: boolean;
+  status: Status | null;
+  recent: Array<{ order_no: string; client_code: string; amount: number; status: 'marked' | 'added'; created_at: string }>;
+}
+
+/** laylak.top strip on Buyurtmalar: paid orders on the site become "Toʻlangan" here every 10 minutes. */
+export function LaylakSync() {
+  const { user } = useAuth();
+  const { bump } = useLive();
+  const toast = useToast();
+  const info = useApi<Info>('/laylak', undefined, { keep: true });
+  const [open, setOpen] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const d = info.data;
+  if (!d) return null;
+  const linked = d.configured || d.pushReady;
+  const s = d.status;
+  const owner = user?.role === 'owner';
+  if (!linked && !owner) return null;
+
+  async function run() {
+    setRunning(true);
+    try {
+      const { status } = await api<{ status: Status }>('/laylak/run', { method: 'POST' });
+      if (status.ok) toast({ tone: 'success', title: status.marked + status.added ? `${status.marked + status.added} ta buyurtma toʻlangan boʻldi` : 'Yangi toʻlangan buyurtma yoʻq' });
+      else toast({ tone: 'error', title: 'laylak.top javob bermadi', description: status.error });
+      bump();
+    } catch (e) {
+      toast({ tone: 'error', title: 'Tekshirilmadi', description: (e as Error).message });
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function setEnabled(enabled: boolean) {
+    setSaving(true);
+    try {
+      await api('/laylak', { method: 'PUT', body: { enabled } });
+      bump();
+    } catch (e) {
+      toast({ tone: 'error', title: 'Saqlanmadi', description: (e as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const tone = !linked || !d.settings.enabled ? 'text-ink-3' : s && !s.ok ? 'text-danger' : 'text-success';
+  const line = !linked ? 'ulanmagan' : !d.settings.enabled ? 'oʻchirilgan'
+    : !s ? 'har 10 daqiqada tekshiriladi'
+    : !s.ok ? `xato · ${dateTime(s.at)}`
+    : `${dateTime(s.at)} tekshirildi${s.marked + s.added ? ` · ${s.marked + s.added} ta toʻlangan boʻldi` : ''}`;
+
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}
+        className="flex w-full items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-left text-[13px] hover:bg-surface-2">
+        <Globe className={`size-4 shrink-0 ${tone}`} />
+        <span className="min-w-0 flex-1 truncate text-ink-2"><b className="text-ink">laylak.top</b> · {line}</span>
+        {s && !s.ok && linked && d.settings.enabled ? <TriangleAlert className="size-4 shrink-0 text-danger" /> : linked && d.settings.enabled ? <CheckCircle2 className="size-4 shrink-0 text-success" /> : null}
+      </button>
+
+      <Modal open={open} onClose={() => setOpen(false)} title="laylak.top" size="sm"
+        description="Saytda toʻlangan buyurtmalar har 10 daqiqada shu yerda “Toʻlangan” boʻladi. Kassaga pul qoʻshilmaydi."
+        footer={<>
+          <Button onClick={() => setOpen(false)}>Yopish</Button>
+          {d.configured && d.settings.enabled && <Button variant="primary" loading={running} icon={<RefreshCw className="size-4" />} onClick={() => void run()}>Hozir tekshirish</Button>}
+        </>}>
+        <div className="space-y-4 text-sm">
+          {owner && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-ink-2">Avtomatik tekshirish</span>
+              <Segmented value={d.settings.enabled ? 'on' : 'off'} onChange={(v) => { if (!saving) void setEnabled(v === 'on'); }}
+                options={[{ value: 'on', label: 'Yoqilgan' }, { value: 'off', label: 'Oʻchirilgan' }]} />
+            </div>
+          )}
+          {!linked ? (
+            <p className="text-ink-2">Sayt hali ulanmagan. Ulash uchun laylak.top manzili va kaliti server sozlamalariga (Vercel) yozilishi kerak.</p>
+          ) : s ? (
+            <div className="rounded-lg border border-line p-3">
+              <div className="font-medium text-ink">Oxirgi tekshiruv: {dateTime(s.at)}{s.source === 'push' ? ' (sayt oʻzi yubordi)' : ''}</div>
+              {s.ok ? (
+                <div className="mt-1 text-ink-2">Roʻyxatda {s.seen} ta, toʻlangani {s.paid} ta. Yangi belgilandi: {s.marked}, yangi qoʻshildi: {s.added}{s.skipped ? `, mijoz ID siz oʻtkazib yuborildi: ${s.skipped}` : ''}.</div>
+              ) : <div className="mt-1 text-danger">{s.error}</div>}
+            </div>
+          ) : <p className="text-ink-2">Hali tekshirilmagan.</p>}
+          {d.recent.length > 0 && (
+            <div>
+              <div className="mb-1 text-xs font-medium text-ink-3">Oxirgi toʻlanganlar</div>
+              <ul className="max-h-64 divide-y divide-line overflow-y-auto rounded-lg border border-line">
+                {d.recent.map((r) => (
+                  <li key={r.order_no} className="flex items-center gap-2 px-3 py-2">
+                    <span className="num font-medium">№{r.order_no}</span>
+                    <span className="min-w-0 flex-1 truncate text-ink-3 num">{r.client_code}{r.status === 'added' ? ' · yangi' : ''}</span>
+                    <span className="num">{money(r.amount)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </Modal>
+    </>
+  );
+}

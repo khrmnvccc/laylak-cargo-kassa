@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { handleApi } from '../server/router.js';
-import { getPool } from '../server/db.js';
+import { getPool, query } from '../server/db.js';
 import { backgroundSettled } from '../server/background.js';
 import webpush from 'web-push';
 
@@ -1529,7 +1529,7 @@ test('rights for orders and the kassa, older rights carried over, and page setti
   assert.deepEqual([...upgraded].sort(), ['clients.view', 'expenses.create', 'expenses.void', 'kassa.adjust', 'kassa.card', 'kassa.import', 'orders.delete', 'orders.manage', 'payments.create', 'payments.void'].sort());
 
   // Pages: everyone reads the settings, only the owner changes them; settings itself can never be paused.
-  assert.deepEqual((await cashier.call('GET', '/pages')).body.pages, { orders: { paused: true } }, 'Buyurtmalar stays paused as before');
+  assert.deepEqual((await cashier.call('GET', '/pages')).body.pages, {}, 'Buyurtmalar is open again (2026-12-09)');
   assert.equal((await cashier.call('PUT', '/pages', { pages: {} })).status, 403);
   const saved = await owner.call('PUT', '/pages', { pages: { orders: {}, clients: { who: 'boss', label: '  Mijozlar   roʻyxati ' }, settings: { paused: true, who: 'owner' }, nimadir: { paused: true }, daily: { paused: true, who: 'all' } } });
   assert.equal(saved.status, 200);
@@ -2091,4 +2091,129 @@ test('site notifications: a new expense notifies the owner, and a payment notifi
     (webpush as any).sendNotification = realSend;
     globalThis.fetch = realFetch;
   }
+});
+
+test('laylak.top: the site list is read whatever its field names, and paid orders are marked paid once, with no money in the kassa', async () => {
+  const { paidOrdersIn } = await import('../server/laylak.js');
+  const site = {
+    data: {
+      items: [
+        { id: 9, order_number: '470001', client: { code: 'SSS-470001', full_name: 'Toʻlagan Mijoz' }, total_price: '125 000', payment_status: 'paid', weight: '1.5', type: 'Avia' },
+        { id: 10, order_number: '470002', user: { client_id: 'SSS-470002' }, total_price: 90000, payment_status: 'pending' },
+        { id: 11, orderNo: 470003, clientCode: 'SSS-470003', amount: 70000, is_paid: true },
+        { id: 12, order_number: '470004', client_code: 'SSS-470004', amount: 50000, paid_at: '2026-12-09T08:00:00Z' },
+        { id: 13, order_number: '470005', client_code: 'SSS-470005', amount: 40000, status: 'Toʻlanmagan' },
+      ],
+    },
+    next: null,
+  };
+  const read = paidOrdersIn(site);
+  assert.deepEqual(read.orders.map((o) => [o.orderNo, o.clientCode, o.amount]),
+    [['470001', 'SSS-470001', 125000], ['470003', 'SSS-470003', 70000], ['470004', 'SSS-470004', 50000]]);
+  assert.equal(read.orders[0].clientName, 'Toʻlagan Mijoz');
+  assert.equal(read.orders[0].transport, 'Avia');
+  assert.equal(read.seen, 5);
+
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = 1; // earlier tests made more branches; new orders go to the first
+  // One of them is already a sticker in the kassa, still owed.
+  await owner.call('POST', '/orders/import', { rows: [{ clientCode: 'SSS-470003', orderNo: '470003', amount: 70000 }, { clientCode: 'SSS-470002', orderNo: '470002', amount: 90000 }] });
+  const before = (await owner.call('GET', '/balance')).body;
+
+  // Not linked yet: nothing to run; the push needs its key.
+  assert.equal((await owner.call('GET', '/laylak')).body.configured, false);
+  assert.equal((await owner.call('POST', '/laylak/run')).status, 400);
+  process.env.LAYLAK_PUSH_KEY = 'test-push-key-1234567890';
+  const anon = new Client();
+  assert.equal((await anon.call('POST', '/laylak/push', site)).status, 401);
+
+  const first = await handleApiPush(site);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual([first.body.marked, first.body.added], [1, 2], 'the sticker is marked; the two the kassa lacked come in paid');
+  const again = await handleApiPush(site);
+  assert.deepEqual([again.body.marked, again.body.added], [0, 0], 'each order number once');
+
+  const paid = (await owner.call('GET', '/orders', undefined, { q: '47000', status: 'paid' })).body.items;
+  assert.deepEqual(paid.map((o: any) => o.order_no).sort(), ['470001', '470003', '470004']);
+  assert.ok(paid.every((o: any) => o.prepaid_by_name === 'laylak.top' && !o.payment_id));
+  const unpaid = (await owner.call('GET', '/orders', undefined, { q: '470002', status: 'unpaid' })).body.items;
+  assert.equal(unpaid.length, 1, 'pending on the site stays owed');
+  assert.deepEqual((await owner.call('GET', '/balance')).body, before, 'no money comes into the kassa');
+
+  // A mark taken off by hand is not put back by the next check.
+  const o3 = paid.find((o: any) => o.order_no === '470003');
+  await owner.call('POST', `/orders/${o3.id}/prepaid`, { prepaid: false });
+  await handleApiPush(site);
+  assert.equal((await owner.call('GET', `/orders/scan/${o3.scan_code}`)).body.order.prepaid_at, null);
+
+  // Switched off by the owner: the push is refused.
+  assert.equal((await owner.call('PUT', '/laylak', { enabled: false })).status, 200);
+  assert.equal((await handleApiPush(site)).status, 409);
+  await owner.call('PUT', '/laylak', { enabled: true });
+  const info = (await owner.call('GET', '/laylak')).body;
+  assert.equal(info.pushReady, true);
+  assert.equal(info.status.source, 'push');
+  assert.equal(info.recent.length, 3);
+  delete process.env.LAYLAK_PUSH_KEY;
+
+  async function handleApiPush(body: unknown) {
+    const res = await handleApi({ method: 'POST', path: '/laylak/push', query: {}, body, headers: { 'x-laylak-key': 'test-push-key-1234567890', host: 'kassa.test' } });
+    return res as { status: number; body: any };
+  }
+});
+
+test('laylak.top: the server reads the site itself (with its key, page after page) and shows what went wrong', async () => {
+  const { createServer } = await import('node:http');
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(`${req.url} ${req.headers.authorization}`);
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/api/orders?page=2') res.end(JSON.stringify({ results: [{ number: '490002', client: 'SSS-490002', price: 30000, payment_status: 'completed' }], next: null }));
+    else if (req.url === '/broken') res.end('<html>login</html>');
+    else res.end(JSON.stringify({ results: [{ number: '490001', client: 'SSS-490001', price: 20000, payment_status: 'paid' }, { number: '490003', client: 'SSS-490003', price: 1000, payment_status: 'unpaid' }], next: '/api/orders?page=2' }));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const port = (server.address() as { port: number }).port;
+  process.env.LAYLAK_ORDERS_URL = `http://127.0.0.1:${port}/api/orders`;
+  process.env.LAYLAK_TOKEN = 'abc';
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    const run = await owner.call('POST', '/laylak/run');
+    assert.equal(run.status, 200, JSON.stringify(run.body));
+    assert.deepEqual([run.body.status.ok, run.body.status.seen, run.body.status.paid, run.body.status.added], [true, 3, 2, 2]);
+    assert.deepEqual(seen, ['/api/orders Bearer abc', '/api/orders?page=2 Bearer abc']);
+    assert.equal((await owner.call('POST', '/laylak/run')).status, 429, 'not twice in a row');
+    const cron = await new Client().call('GET', '/cron/daily');
+    assert.equal(cron.body.laylak, null, 'the clock waits 10 minutes between checks');
+    process.env.LAYLAK_ORDERS_URL = `http://127.0.0.1:${port}/broken`;
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const bad = (await new Client().call('GET', '/cron/daily')).body.laylak;
+    assert.equal(bad.ok, false);
+    assert.match((await owner.call('GET', '/laylak')).body.status.error, /JSON/);
+  } finally {
+    delete process.env.LAYLAK_ORDERS_URL;
+    delete process.env.LAYLAK_TOKEN;
+    server.close();
+  }
+});
+
+test('an order is corrected in Buyurtmalar; a paid one keeps its sum and client', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = 1; // earlier tests made more branches; new orders go to the first
+  const made = (await owner.call('POST', '/orders', { clientCode: '480001', orderNo: '480001', amount: 10000, transport: 'Avia' })).body.order;
+  const edited = await owner.call('PATCH', `/orders/${made.id}`, { clientCode: '480002', orderNo: '480009', amount: 15000, transport: 'Avto', weight: '2,5', places: 2, note: 'tuzatildi' });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.deepEqual([edited.body.order.client_code, edited.body.order.order_no, edited.body.order.amount, edited.body.order.weight, edited.body.order.note],
+    ['480002', '480009', 15000, 2.5, 'tuzatildi']);
+  assert.equal(edited.body.order.scan_code, made.scan_code);
+  const other = (await owner.call('POST', '/orders', { clientCode: '480002', orderNo: '480010', amount: 1000 })).body.order;
+  assert.equal((await owner.call('PATCH', `/orders/${other.id}`, { clientCode: '480002', orderNo: '480009', amount: 1000 })).status, 409, 'no second copy of an order');
+  await owner.call('POST', `/orders/${made.id}/pay`, { method: 'cash' });
+  assert.equal((await owner.call('PATCH', `/orders/${made.id}`, { clientCode: '480002', orderNo: '480009', amount: 20000 })).status, 409);
+  assert.equal((await owner.call('PATCH', `/orders/${made.id}`, { clientCode: '480002', orderNo: '480009', amount: 15000, weight: 3 })).status, 200, 'details still change');
+  const many = await owner.call('GET', '/orders', undefined, { limit: '400' });
+  assert.equal(many.status, 200);
 });

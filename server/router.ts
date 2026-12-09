@@ -40,6 +40,7 @@ import { MAX_ORDER_NOS, ORDER_NO_RE, checkOrderNos, cleanEntry } from '../src/li
 import { kassaXlsx, otchyotXlsx } from '../src/lib/kassaBooks.js';
 import type { BalanceMonth, Payment } from '../src/lib/types.js';
 import { orderKey } from '../src/lib/orderImport.js';
+import { fetchSiteOrders, paidOrdersIn, siteConfigured, type PaidOrder } from './laylak.js';
 
 export interface ApiRequest {
   method: string;
@@ -106,6 +107,8 @@ export async function handleApi(req: ApiRequest): Promise<ApiResponse> {
     if (user) background(deliverDue());
     // The evening report goes out on the first request after its time, so it comes on the minute while the site is open.
     if (user) background(dailyReportDue());
+    // laylak.top's paid orders are looked at every 10 minutes while the site is in use.
+    if (user) background(laylakOnRequest());
     // A change may touch someone's role, rights or sessions: look sessions up afresh after it.
     if (req.method !== 'GET') forgetSessions();
     const allowed = user ? await branchesFor(user) : [];
@@ -515,6 +518,8 @@ const SCAN_RE = /^77\d{8}$/;
 
 route('GET', '/orders', 'orders.manage', async (ctx) => {
   const q = str(ctx.query.q, 60).toUpperCase();
+  // "Yana koʻrsatish" asks for more, 200 at a time, up to 2000.
+  const limit = Math.min(2000, Math.max(200, Math.floor(Number(ctx.query.limit) || 200)));
   const where = ['o.deleted_at IS NULL', inBranch('o.branch_id', 1)];
   const args: unknown[] = [ctx.view];
   if (q) {
@@ -526,7 +531,7 @@ route('GET', '/orders', 'orders.manage', async (ctx) => {
   if (ctx.query.status === 'stock') where.push('o.issued_at IS NULL');
   if (ctx.query.status === 'issued') where.push('o.issued_at IS NOT NULL');
   const [items, count] = await Promise.all([
-    query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC LIMIT 200`, args),
+    query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC LIMIT ${limit}`, args),
     query(`SELECT COUNT(*)::int AS n, COALESCE(SUM(o.amount), 0)::bigint AS amount FROM ${ORDER_FROM} WHERE ${where.join(' AND ')}`, args),
   ]);
   return { items, total: count[0].n, totalAmount: count[0].amount };
@@ -681,6 +686,40 @@ route('POST', '/orders', 'orders.manage', async (ctx) => {
     return (await db.query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE o.id = $1`, [id])).rows[0];
   });
   return { status: 201, body: { order } };
+});
+
+// Correct an order: its details, and its sum while it is still owed. The client changes only while unpaid.
+route('PATCH', '/orders/:id', 'orders.manage', async (ctx) => {
+  if (!/^[0-9a-f-]{36}$/i.test(ctx.params.id)) throw new HttpError(404, 'Buyurtma topilmadi');
+  const order = await transaction(async (db) => {
+    const rows = (await db.query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE o.id = $1 AND o.deleted_at IS NULL AND ${inBranch('o.branch_id', 2)} FOR UPDATE OF o`, [ctx.params.id, ctx.view])).rows;
+    const was = rows[0];
+    if (!was) throw new HttpError(404, 'Buyurtma topilmadi');
+    const { order: o, errors } = readOrder({ ...ctx.body, receivedAt: ctx.body?.receivedAt || was.received_at }, was.received_at);
+    if (Object.keys(errors).length) throw new HttpError(400, Object.values(errors)[0]);
+    if (was.payment_id && (o.amount !== Number(was.amount) || o.clientCode !== was.client_code)) {
+      throw new HttpError(409, 'Kassada toʻlangan buyurtmaning summasi va mijozi oʻzgarmaydi. Avval toʻlovni bekor qiling');
+    }
+    const key = orderKey(o.clientCode, o.orderNo);
+    if (key && key !== orderKey(was.client_code, was.order_no || '')) {
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`order:${key}`]);
+      const dup = (await db.query(`SELECT o.scan_code FROM orders o WHERE o.deleted_at IS NULL AND o.id <> $2 AND ${ORDER_KEY_SQL} = $1 LIMIT 1`, [key, was.id])).rows[0];
+      if (dup) throw new HttpError(409, `Bu buyurtma kassada bor (stiker ${dup.scan_code})`);
+    }
+    if (o.clientCode !== was.client_code) {
+      await db.query(`INSERT INTO clients (code, full_name, phone) VALUES ($1, NULLIF($2, ''), NULLIF($3, '')) ON CONFLICT (code) DO NOTHING`, [o.clientCode, o.clientName, o.phone]);
+    }
+    await db.query(
+      `UPDATE orders SET client_code = $2, client_name = NULLIF($3, ''), phone = NULLIF($4, ''), order_no = NULLIF($5, ''), transport = NULLIF($6, ''),
+              places = $7, weight = $8, amount = $9, received_at = $10, note = NULLIF($11, ''), updated_at = NOW() WHERE id = $1`,
+      [was.id, o.clientCode, o.clientName, o.phone, o.orderNo, o.transport, o.places, o.weight, o.amount, o.receivedAt, o.note],
+    );
+    await audit(db, ctx.user, 'order_edit', 'order', was.id, {
+      scanCode: was.scan_code, from: { clientCode: was.client_code, amount: Number(was.amount), orderNo: was.order_no }, to: { clientCode: o.clientCode, amount: o.amount, orderNo: o.orderNo },
+    });
+    return (await db.query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE o.id = $1`, [was.id])).rows[0];
+  });
+  return { order };
 });
 
 // A whole list at once (copied from the admin panel or Excel). An order already in the kassa
@@ -3540,6 +3579,175 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
   return telegramView(next);
 });
 
+// ---------- laylak.top: orders paid on the site are marked paid here every 10 minutes ----------
+// Marking only: no payment is made, so the kassa's money does not change (as "Oldin toʻlangan").
+// Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
+
+const LAYLAK_NAME = 'laylak.top';
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number }
+
+async function laylakSettings(): Promise<{ enabled: boolean }> {
+  const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
+  return { enabled: rows[0]?.value?.enabled !== false };
+}
+
+async function saveLaylakStatus(s: LaylakStatus) {
+  await query(
+    `INSERT INTO app_meta (key, value) VALUES ('laylak_status', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify(s)],
+  );
+}
+
+/** Marks the site's paid orders paid in the kassa; an order the kassa does not have yet is added already paid. */
+async function applyPaidOrders(list: PaidOrder[]) {
+  const byNo = new Map<string, PaidOrder>();
+  for (const o of list) if (!byNo.has(o.orderNo)) byNo.set(o.orderNo, o);
+  const nos = [...byNo.keys()];
+  const result = { paid: nos.length, marked: 0, added: 0, skipped: 0, items: [] as Array<{ no: string; client: string; amount: number; added: boolean }> };
+  if (!nos.length) return result;
+  return transaction(async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['laylak:sync']);
+    const done = new Set((await db.query(`SELECT order_no FROM laylak_synced WHERE order_no = ANY($1::text[])`, [nos])).rows.map((r: any) => r.order_no));
+    const fresh = nos.filter((n) => !done.has(n));
+    if (!fresh.length) return result;
+    const found = (await db.query(
+      `SELECT o.id, o.client_code, o.amount, ${ORDER_NO_SQL} AS no, ${UNPAID_SQL} AS unpaid FROM ${ORDER_FROM}
+        WHERE o.deleted_at IS NULL AND ${ORDER_NO_SQL} = ANY($1::text[]) ORDER BY o.created_at FOR UPDATE OF o`, [fresh],
+    )).rows;
+    // A number already written on a live payment was paid at the kassa.
+    const paidHere = new Set((await db.query(
+      `SELECT DISTINCT n FROM payments p, unnest(p.order_nos) AS n WHERE p.voided_at IS NULL AND p.order_nos && $1::text[]`, [fresh],
+    )).rows.map((r: any) => r.n));
+    const toAdd: NewOrder[] = [];
+    const record: Array<[string, string, number, string]> = [];
+    for (const no of fresh) {
+      const site = byNo.get(no)!;
+      const mine = found.filter((r: any) => r.no === no && (!site.clientCode || clientCodeOf(r.client_code) === clientCodeOf(site.clientCode)));
+      if (mine.length) {
+        const owed = mine.filter((r: any) => r.unpaid).map((r: any) => r.id);
+        if (owed.length && !paidHere.has(no)) {
+          await db.query(`UPDATE orders SET prepaid_at = NOW(), prepaid_by_name = $2, updated_at = NOW() WHERE id = ANY($1::uuid[]) AND prepaid_at IS NULL`, [owed, LAYLAK_NAME]);
+          result.marked += 1;
+          result.items.push({ no, client: mine[0].client_code, amount: Number(mine[0].amount), added: false });
+          record.push([no, mine[0].client_code, Number(mine[0].amount), 'marked']);
+        } else record.push([no, mine[0].client_code, Number(mine[0].amount), 'already']);
+        continue;
+      }
+      if (paidHere.has(no)) { record.push([no, site.clientCode, site.amount, 'already']); continue; }
+      // Not in the kassa yet: it needs a client ID to be added; without one it is tried again next time.
+      const code = site.clientCode ? clientCodeOf(site.clientCode) : '';
+      if (!code || !/^[A-Z0-9-]{1,40}$/.test(code) || site.amount > 10_000_000_000) { result.skipped += 1; continue; }
+      toAdd.push({
+        clientCode: code, clientName: site.clientName, phone: site.phone, orderNo: no, transport: site.transport, note: LAYLAK_NAME,
+        places: site.places, weight: site.weight, amount: site.amount, receivedAt: todayTashkent(), prepaid: true,
+      });
+      result.added += 1;
+      result.items.push({ no, client: code, amount: site.amount, added: true });
+      record.push([no, code, site.amount, 'added']);
+    }
+    if (toAdd.length) {
+      const robot = { id: null, full_name: LAYLAK_NAME } as unknown as AuthUser;
+      const branch = (await allBranches())[0]?.id || 1;
+      await insertOrders(db, robot, toAdd, branch);
+    }
+    if (record.length) {
+      await db.query(
+        `INSERT INTO laylak_synced (order_no, client_code, amount, status)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[]) ON CONFLICT (order_no) DO NOTHING`,
+        [record.map((r) => r[0]), record.map((r) => r[1]), record.map((r) => r[2]), record.map((r) => r[3])],
+      );
+    }
+    if (result.marked || result.added) await audit(db, null, 'laylak_sync', 'order', null, { marked: result.marked, added: result.added, nos: result.items.map((i) => i.no).slice(0, 50) });
+    return result;
+  });
+}
+
+/** Asks laylak.top for its orders and marks the paid ones. At most once in 10 minutes unless forced. */
+async function laylakDue(force = false): Promise<LaylakStatus | null> {
+  if (!siteConfigured() || !(await laylakSettings()).enabled) return null;
+  // Claimed in the database first, so two servers (or the cron and a request) never run it together.
+  const claimed = await query(
+    `INSERT INTO app_meta (key, value) VALUES ('laylak_claim', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      WHERE app_meta.updated_at < NOW() - ($2 || ' seconds')::interval
+     RETURNING key`,
+    [JSON.stringify({ at: new Date().toISOString() }), force ? '20' : '570'],
+  );
+  if (!claimed.length) return null;
+  let status: LaylakStatus;
+  try {
+    const got = await fetchSiteOrders();
+    const r = await applyPaidOrders(got.orders);
+    status = { at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped };
+    if (got.seen && !got.read) status = { ...status, ok: false, error: 'Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi' };
+    if (r.items.length) background(laylakNotify(r.items));
+  } catch (error) {
+    status = { at: new Date().toISOString(), ok: false, source: 'site', error: String((error as Error).message || error).slice(0, 300), seen: 0, paid: 0, marked: 0, added: 0, skipped: 0 };
+  }
+  await saveLaylakStatus(status);
+  return status;
+}
+let lastLaylakCheck = 0;
+/** From ordinary requests too, so it keeps going while the site is open even if the clock workflow is late. */
+async function laylakOnRequest() {
+  if (process.env.DAILY_REPORT_ON_REQUEST === 'off' || Date.now() - lastLaylakCheck < 60_000) return;
+  lastLaylakCheck = Date.now();
+  await laylakDue().catch((error) => console.error('laylak.top sync failed', error));
+}
+
+/** One Telegram line for the orders just marked paid (owner's chat, as an order alert). */
+async function laylakNotify(items: Array<{ no: string; client: string; amount: number; added: boolean }>) {
+  const total = items.reduce((s, i) => s + i.amount, 0);
+  const lines = items.slice(0, 15).map((i) => `• №${i.no} · ${i.client} · ${som(i.amount)}${i.added ? ' (yangi)' : ''}`);
+  if (items.length > 15) lines.push(`… yana ${items.length - 15} ta`);
+  const text = `🌐 <b>laylak.top: ${items.length} ta buyurtma toʻlangan</b>\n${lines.join('\n')}\nJami: ${som(total)}\n<i>Kassaga pul qoʻshilmadi, buyurtmalar “Toʻlangan” boʻldi.</i>`;
+  await pushTemplate('payment', text.replace(/<[^>]+>/g, ''), '/#/orders?status=paid').catch(() => undefined);
+  await reportText(text).catch((error) => console.error('laylak.top Telegram failed', error));
+}
+
+route('GET', '/laylak', 'orders.manage', async () => {
+  const [settings, status, recent] = await Promise.all([
+    laylakSettings(),
+    query(`SELECT value FROM app_meta WHERE key = 'laylak_status'`),
+    query(`SELECT order_no, client_code, amount, status, created_at FROM laylak_synced WHERE status IN ('marked', 'added') ORDER BY created_at DESC LIMIT 30`),
+  ]);
+  return { settings, configured: siteConfigured(), pushReady: Boolean(process.env.LAYLAK_PUSH_KEY), status: status[0]?.value || null, recent };
+});
+
+route('PUT', '/laylak', 'owner', async (ctx) => {
+  const settings = { enabled: ctx.body?.enabled !== false };
+  await query(
+    `INSERT INTO app_meta (key, value) VALUES ('laylak', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify(settings)],
+  );
+  await audit(null, ctx.user, 'laylak_set', 'laylak', null, settings);
+  return { settings };
+});
+
+route('POST', '/laylak/run', 'orders.manage', async () => {
+  if (!siteConfigured()) throw new HttpError(400, 'laylak.top ulanmagan');
+  if (!(await laylakSettings()).enabled) throw new HttpError(400, 'Avtomatik tekshirish oʻchirilgan');
+  const status = await laylakDue(true);
+  if (!status) throw new HttpError(429, 'Hozirgina tekshirildi, biroz kuting');
+  return { status };
+});
+
+// laylak.top (or its developer's script) may send paid orders itself: POST /api/laylak/push with the key.
+// Any JSON holding a list of orders; an order that does not say otherwise counts as paid.
+route('POST', '/laylak/push', 'public', async (ctx) => {
+  const key = process.env.LAYLAK_PUSH_KEY;
+  const given = ctx.headers['x-laylak-key'] || (ctx.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!key || key.length < 16 || given !== key) return { status: 401, body: { error: 'Ruxsat yoʻq' } };
+  if (!(await laylakSettings()).enabled) return { status: 409, body: { error: 'Avtomatik oʻtkazish oʻchirilgan' } };
+  const got = paidOrdersIn(ctx.body, true);
+  const r = await applyPaidOrders(got.orders);
+  await saveLaylakStatus({ at: new Date().toISOString(), ok: true, source: 'push', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped });
+  if (r.items.length) background(laylakNotify(r.items));
+  return { read: got.read, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped };
+});
+
 // Vercel Cron calls this every hour of the afternoon and evening (vercel.json; on the free plan each run lands
 // somewhere inside its hour), and .github/workflows/report-clock.yml every 5 minutes so reports come on time.
 // It sends at most one report per day, and only after the chosen time,
@@ -3548,6 +3756,7 @@ route('GET', '/cron/daily', 'public', async (ctx) => {
   const secret = process.env.CRON_SECRET;
   if (secret && ctx.headers.authorization !== `Bearer ${secret}`) return { status: 401, body: { error: 'Ruxsat yoʻq' } };
   await deliverDue(true).catch((error) => console.error('Broadcast delivery failed', error));
+  const laylak = await laylakDue().catch((error) => { console.error('laylak.top sync failed', error); return null; });
   const monthly = await deliverMonthlyReport().catch((error) => { console.error('Monthly report failed', error); return { sent: false, reason: 'error' }; });
-  return { ...(await deliverDailyReport()), monthly };
+  return { ...(await deliverDailyReport()), monthly, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added } : null };
 });

@@ -1,0 +1,174 @@
+// laylak.top: the orders paid on the site are brought into the kassa every 10 minutes.
+// The site's own address, key or login live only in the server's environment (Vercel → Settings →
+// Environment Variables), never in the code or the database:
+//   LAYLAK_ORDERS_URL   the JSON list of orders (the request the admin panel itself makes)
+//   LAYLAK_TOKEN        sent as "Authorization: Bearer …" (optional)
+//   LAYLAK_COOKIE       sent as the Cookie header (optional)
+//   LAYLAK_LOGIN_URL, LAYLAK_USERNAME, LAYLAK_PASSWORD   log in first and use the token it answers with (optional)
+//   LAYLAK_PUSH_KEY     lets laylak.top send paid orders itself to POST /api/laylak/push (optional)
+// The list's shape is not fixed: each order is read by the names its fields usually carry.
+
+export interface PaidOrder {
+  orderNo: string;
+  clientCode: string;
+  clientName: string;
+  phone: string;
+  amount: number;
+  paidAt: string | null;
+  transport: string;
+  weight: number | null;
+  places: number | null;
+}
+
+const ORDER_NO_RE = /^\d{6}$/;
+const CLIENT_RE = /^[A-Z]{1,6}-?\d{3,}$/i;
+
+/** Every field of an object, nested ones as "client.code", names in lower case. */
+function flatten(obj: Record<string, unknown>, prefix = '', out: Map<string, unknown> = new Map(), depth = 0) {
+  for (const [k, v] of Object.entries(obj)) {
+    const key = (prefix ? `${prefix}.${k}` : k).toLowerCase();
+    if (v && typeof v === 'object' && !Array.isArray(v) && depth < 2) flatten(v as Record<string, unknown>, key, out, depth + 1);
+    else out.set(key, v);
+  }
+  return out;
+}
+
+const last = (key: string) => key.split('.').pop()!;
+function pick(f: Map<string, unknown>, test: (key: string, value: unknown) => boolean) {
+  for (const [k, v] of f) if (v !== null && v !== undefined && v !== '' && test(k, v)) return v;
+  return undefined;
+}
+const num = (v: unknown) => {
+  if (typeof v === 'number') return v;
+  if (typeof v !== 'string') return NaN;
+  const s = v.replace(/\s|so['ʻ’`]?m|сум|uzs/gi, '').replace(',', '.');
+  return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+};
+
+/** Whether the order says it is paid; null when it does not say. */
+export function paidState(f: Map<string, unknown>): boolean | null {
+  let said: boolean | null = null;
+  for (const [k, v] of f) {
+    const name = last(k);
+    if (/^(is_?paid|paid|payed|is_?payed|tolangan|oplachen)$/.test(name)) {
+      if (typeof v === 'boolean') return v;
+      if (v === 1 || v === '1' || /^(true|yes|ha)$/i.test(String(v))) return true;
+      if (v === 0 || v === '0' || /^(false|no|yoq|yo'q)$/i.test(String(v))) said = false;
+    }
+    if (/^(paid_?at|payment_?date|paid_?date|payed_?at)$/.test(name) && v) return true;
+    if (/(payment|pay|tolov|oplata).*(status|state)|^(status|state|payment)$/.test(name) && typeof v === 'string') {
+      const s = v.toLowerCase();
+      if (/unpaid|not.?paid|no.?paid|pending|waiting|kutil|to['ʻ’`]?lanmagan|не\s?оплач|ожида|cancel|bekor|fail|refund/.test(s)) said = false;
+      else if (/paid|payed|success|succeeded|complete|confirmed|to['ʻ’`]?langan|оплач|done/.test(s)) return true;
+    }
+  }
+  return said;
+}
+
+/** One order from the site's list, or null when it has no six-digit order number or no sum. */
+export function readSiteOrder(raw: unknown): (PaidOrder & { paid: boolean | null }) | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const f = flatten(raw as Record<string, unknown>);
+  const asNo = (v: unknown) => String(v ?? '').replace(/[\s#№]/g, '');
+  const orderNo = asNo(pick(f, (k, v) => /order|zakaz|buyurtma|number|^no$|^num$/.test(last(k)) && !/client|user|customer/.test(k) && ORDER_NO_RE.test(asNo(v)))
+    ?? pick(f, (k, v) => /^(id|code|order\.id)$/.test(k) && ORDER_NO_RE.test(asNo(v))));
+  if (!orderNo) return null;
+  const clientRaw = pick(f, (k, v) => /client|user|customer|mijoz|code|login|account/.test(k) && CLIENT_RE.test(String(v).trim()))
+    ?? pick(f, (_k, v) => typeof v === 'string' && CLIENT_RE.test(v.trim()) && !ORDER_NO_RE.test(v.trim()));
+  const clientCode = String(clientRaw ?? '').trim().toUpperCase();
+  const amountRaw = pick(f, (k, v) => /^(total_?(price|amount|sum|cost)?|amount|price|sum|summa|narx|cost|to_?pay|payment_?amount|paid_?amount|final_?price)$/.test(last(k)) && num(v) > 0);
+  const amount = Math.round(num(amountRaw));
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const name = pick(f, (k, v) => typeof v === 'string' && /(full_?name|fio|^name$|client\.name|user\.name|customer\.name|first_?name)/.test(k) && !/product|item|city|branch/.test(k));
+  const phone = pick(f, (k, v) => /phone|tel/.test(last(k)) && /\d{7,}/.test(String(v).replace(/\D/g, '')));
+  const paidAtRaw = pick(f, (k, v) => /^(paid_?at|payment_?date|paid_?date|payed_?at)$/.test(last(k)) && Number.isFinite(Date.parse(String(v))));
+  const weight = num(pick(f, (k) => /weight|vazn|kg/.test(last(k))));
+  const places = num(pick(f, (k) => /places|quantity|qty|count|joy/.test(last(k))));
+  const transport = String(pick(f, (k, v) => /transport|delivery_?type|type|usul/.test(last(k)) && /avia|avto|air|auto|truck|car/i.test(String(v))) ?? '');
+  return {
+    orderNo, clientCode, amount, paid: paidState(f),
+    clientName: typeof name === 'string' ? name.trim().slice(0, 80) : '',
+    phone: phone ? String(phone).slice(0, 30) : '',
+    paidAt: paidAtRaw ? new Date(Date.parse(String(paidAtRaw))).toISOString() : null,
+    transport: /avia|air/i.test(transport) ? 'Avia' : /avto|auto|truck|car/i.test(transport) ? 'Avto' : '',
+    weight: Number.isFinite(weight) && weight > 0 && weight < 100000 ? weight : null,
+    places: Number.isInteger(places) && places >= 1 && places <= 1000 ? places : null,
+  };
+}
+
+/** The biggest list of objects anywhere in the answer: that is the orders. */
+export function findList(body: unknown): unknown[] {
+  let best: unknown[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 4 || !v || typeof v !== 'object') return;
+    if (Array.isArray(v)) {
+      if (v.filter((x) => x && typeof x === 'object' && !Array.isArray(x)).length > best.length) best = v;
+      return;
+    }
+    for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(body, 0);
+  return best;
+}
+
+/** The paid orders in a list; an order that does not say whether it is paid counts as paid only when assumePaid. */
+export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidOrder[]; seen: number; read: number } {
+  const list = findList(body);
+  const orders: PaidOrder[] = [];
+  let read = 0;
+  for (const raw of list) {
+    const o = readSiteOrder(raw);
+    if (!o) continue;
+    read += 1;
+    if (o.paid === true || (o.paid === null && assumePaid)) {
+      const { paid: _paid, ...rest } = o;
+      orders.push(rest);
+    }
+  }
+  return { orders, seen: list.length, read };
+}
+
+export function siteConfigured() {
+  return Boolean(process.env.LAYLAK_ORDERS_URL);
+}
+
+async function getJson(url: string, init: RequestInit) {
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`laylak.top ${res.status}: ${text.slice(0, 200)}`);
+  try { return JSON.parse(text); } catch { throw new Error('laylak.top JSON qaytarmadi (manzil yoki kalit notoʻgʻri boʻlishi mumkin)'); }
+}
+
+async function loginToken(): Promise<string | null> {
+  const url = process.env.LAYLAK_LOGIN_URL;
+  if (!url || !process.env.LAYLAK_USERNAME || !process.env.LAYLAK_PASSWORD) return null;
+  const u = process.env.LAYLAK_USERNAME, p = process.env.LAYLAK_PASSWORD;
+  const body = await getJson(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ username: u, login: u, phone: u, email: u, password: p }),
+  });
+  const f = flatten(body && typeof body === 'object' ? body : {});
+  const token = pick(f, (k, v) => typeof v === 'string' && /(^|\.)(access_?token|token|access|jwt)$/.test(k));
+  if (!token) throw new Error('laylak.top: kirishda token qaytmadi');
+  return String(token);
+}
+
+/** Reads the site's order list, following "next" pages (at most 20). */
+export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number }> {
+  const url = process.env.LAYLAK_ORDERS_URL;
+  if (!url) throw new Error('laylak.top manzili sozlanmagan');
+  const token = process.env.LAYLAK_TOKEN || (await loginToken());
+  const headers: Record<string, string> = { accept: 'application/json' };
+  if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
+  if (process.env.LAYLAK_COOKIE) headers.cookie = process.env.LAYLAK_COOKIE;
+  const all = { orders: [] as PaidOrder[], seen: 0, read: 0 };
+  let next: string | null = url;
+  for (let page = 0; next && page < 20; page += 1) {
+    const body: any = await getJson(next, { headers });
+    const got = paidOrdersIn(body);
+    all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
+    const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
+    next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
+  }
+  return all;
+}

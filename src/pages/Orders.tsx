@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { BadgeCheck, Copy, FileSpreadsheet, Loader2, PackageCheck, X, Plus, Printer, ScanLine, Search, Trash2, UserCheck } from 'lucide-react';
+import { BadgeCheck, Copy, FileSpreadsheet, Loader2, PackageCheck, Pencil, X, Plus, Printer, ScanLine, Search, Trash2, UserCheck } from 'lucide-react';
+import { LaylakSync } from '../components/LaylakSync';
 import { ImportOrders } from '../components/ImportOrders';
 import { bookmarkText, clearBookmarkText } from '../lib/bookmarklet';
 import { api, ApiError } from '../lib/api';
@@ -16,7 +17,14 @@ import { Alert, Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader
 import { DatePicker } from '../components/Pickers';
 
 type Errors = Partial<Record<'clientCode' | 'amount' | 'places' | 'weight' | 'receivedAt', string>>;
-const EMPTY = { clientCode: '', clientName: '', phone: '', orderNo: '', transport: 'Avia', places: '1', weight: '', amountText: '', receivedAt: '' };
+const EMPTY = { clientCode: '', clientName: '', phone: '', orderNo: '', transport: 'Avia', places: '1', weight: '', amountText: '', receivedAt: '', note: '' };
+type Status = 'all' | 'stock' | 'issued' | 'unpaid' | 'paid';
+const STATUSES: Status[] = ['all', 'stock', 'issued', 'unpaid', 'paid'];
+/** A link such as #/orders?status=paid opens that list. */
+const statusFromHash = (): Status => {
+  const v = new URLSearchParams(window.location.hash.split('?')[1] || '').get('status') as Status;
+  return STATUSES.includes(v) ? v : 'all';
+};
 
 export default function Orders() {
   const { user } = useAuth();
@@ -28,7 +36,10 @@ export default function Orders() {
   const [saving, setSaving] = useState(false);
   const [known, setKnown] = useState<string | null>(null);
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState<'all' | 'stock' | 'issued' | 'unpaid' | 'paid'>('all');
+  const [status, setStatus] = useState<Status>(statusFromHash);
+  const [limit, setLimit] = useState(200);
+  // Correcting an order uses the same form as a new one.
+  const [editing, setEditing] = useState<Order | null>(null);
   const [manual, setManual] = useState('');
   const [removing, setRemoving] = useState<Order | null>(null);
   const [prepaying, setPrepaying] = useState<Order | null>(null);
@@ -45,7 +56,8 @@ export default function Orders() {
     const id = setTimeout(() => setDebounced(q.trim()), 250);
     return () => clearTimeout(id);
   }, [q]);
-  const list = useApi<{ items: Order[]; total: number; totalAmount: number }>('/orders', { q: debounced, status: status === 'all' ? '' : status }, { keep: true });
+  useEffect(() => setLimit(200), [debounced, status]);
+  const list = useApi<{ items: Order[]; total: number; totalAmount: number }>('/orders', { q: debounced, status: status === 'all' ? '' : status, limit: limit > 200 ? limit : '' }, { keep: true });
   // Orders entered twice; only someone who may delete stickers is shown them.
   const dups = useApi<{ groups: Order[][] }>(can(user, 'orders.delete') ? '/orders/duplicates' : null);
   const dupGroups = dups.data?.groups || [];
@@ -84,6 +96,25 @@ export default function Orders() {
     setFormError(null);
     if (Object.keys(e).length) return;
     setSaving(true);
+    if (editing) {
+      try {
+        const { order } = await api<{ order: Order }>(`/orders/${editing.id}`, {
+          method: 'PATCH',
+          body: {
+            clientCode: code, clientName: form.clientName.trim(), phone: form.phone.trim(), orderNo: form.orderNo.trim(),
+            transport: form.transport, places: form.places, weight: form.weight, amount, receivedAt: form.receivedAt, note: form.note.trim(),
+          },
+        });
+        toast({ tone: 'success', title: 'Buyurtma saqlandi', description: `${order.client_code} · ${money(order.amount)}` });
+        closeForm();
+        bump();
+      } catch (err) {
+        setFormError((err as Error).message);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
     try {
       const { order } = await api<{ order: Order }>('/orders', {
         method: 'POST',
@@ -104,6 +135,21 @@ export default function Orders() {
     } finally {
       setSaving(false);
     }
+  }
+
+  function startEdit(o: Order) {
+    setEditing(o);
+    setErrors({});
+    setFormError(null);
+    setForm({
+      clientCode: o.client_code, clientName: o.client_name || '', phone: o.phone || '', orderNo: o.order_no || '', transport: o.transport || '',
+      places: o.places ? String(o.places) : '', weight: o.weight ? String(o.weight) : '', amountText: groupDigits(Number(o.amount)), receivedAt: o.received_at, note: o.note || '',
+    });
+  }
+
+  function closeForm() {
+    setCreating(false);
+    if (editing) { setEditing(null); setForm({ ...EMPTY, receivedAt: todayTashkent() }); }
   }
 
   async function remove() {
@@ -187,13 +233,15 @@ export default function Orders() {
         )} />
       <ImportOrders open={importing} text={importText} onClose={() => { setImporting(false); clearBookmarkText(); if (window.location.hash.includes('import=')) window.history.replaceState(null, '', '#/orders'); }} />
 
-      <Modal open={creating} onClose={() => setCreating(false)} title="Yangi stiker" description="Saqlangach stiker darhol chop etiladi">
+      <Modal open={creating || Boolean(editing)} onClose={closeForm} title={editing ? `Buyurtmani tahrirlash · ${editing.scan_code}` : 'Yangi stiker'}
+        description={editing ? (editing.payment_id ? 'Kassada toʻlangan: summa va mijoz oʻzgarmaydi' : 'Stiker kodi oʻzgarmaydi') : 'Saqlangach stiker darhol chop etiladi'}>
           <form onSubmit={submit} noValidate className="space-y-4">
             {formError && <Alert>{formError}</Alert>}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Mijoz ID" required htmlFor="o-code" error={errors.clientCode}
                 hint={known ? <span className="inline-flex items-center gap-1 text-success"><UserCheck className="size-3.5" />Mavjud mijoz</span> : 'Masalan: TTT-102365'}>
-                <Input id="o-code" value={form.clientCode} onChange={(e) => set({ clientCode: e.target.value.toUpperCase() })} invalid={Boolean(errors.clientCode)} autoComplete="off" className="num" />
+                <Input id="o-code" value={form.clientCode} onChange={(e) => set({ clientCode: e.target.value.toUpperCase() })} invalid={Boolean(errors.clientCode)} autoComplete="off" className="num"
+                  disabled={Boolean(editing?.payment_id)} />
               </Field>
               <Field label="Buyurtma №" htmlFor="o-no">
                 <Input id="o-no" value={form.orderNo} onChange={(e) => set({ orderNo: e.target.value })} autoComplete="off" className="num" />
@@ -222,17 +270,25 @@ export default function Orders() {
             </div>
             <Field label="Toʻlanadigan summa" required htmlFor="o-amount" error={errors.amount}>
               <div className="relative">
-                <Input id="o-amount" inputMode="numeric" value={form.amountText} invalid={Boolean(errors.amount)} autoComplete="off"
+                <Input id="o-amount" inputMode="numeric" value={form.amountText} invalid={Boolean(errors.amount)} autoComplete="off" disabled={Boolean(editing?.payment_id)}
                   onChange={(e) => { const d = e.target.value.replace(/\D/g, '').slice(0, 11); set({ amountText: d ? groupDigits(Number(d)) : '' }); }}
                   placeholder="0" className="h-12 pr-16 text-xl font-semibold num" />
                 <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm font-medium text-ink-3">soʻm</span>
               </div>
             </Field>
-            <Button type="submit" variant="primary" size="lg" className="w-full" loading={saving} icon={<Printer className="size-4" />}>Saqlash va stiker chop etish</Button>
+            {editing && (
+              <Field label="Izoh" htmlFor="o-note">
+                <Input id="o-note" value={form.note} onChange={(e) => set({ note: e.target.value.slice(0, 300) })} />
+              </Field>
+            )}
+            <Button type="submit" variant="primary" size="lg" className="w-full" loading={saving} icon={editing ? <Pencil className="size-4" /> : <Printer className="size-4" />}>
+              {editing ? 'Saqlash' : 'Saqlash va stiker chop etish'}
+            </Button>
           </form>
       </Modal>
 
       <div className="space-y-3">
+        <LaylakSync />
         {extraCopies > 0 && (
           <Alert tone="warn">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -257,7 +313,7 @@ export default function Orders() {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2 text-[13px] text-ink-2">
               <span className="min-w-0 flex-1">
               {{ all: 'Jami', stock: 'Omborda', issued: 'Berilgan', unpaid: 'Toʻlanmagan', paid: 'Toʻlangan' }[status]}: <b className="text-ink num">{list.data.total} ta</b> · <b className="text-ink num">{money(list.data.totalAmount)}</b>
-              {list.data.total > items.length && <span className="text-ink-3"> · oxirgi {items.length} tasi koʻrsatilgan, qidiruvdan foydalaning</span>}
+              {list.data.total > items.length && <span className="text-ink-3"> · oxirgi {items.length} tasi koʻrsatilgan</span>}
               </span>
               {items.length > 0 && (
                 <button type="button" className="inline-flex items-center gap-1.5 font-medium text-ink-2 hover:text-ink" onClick={() => setPrintingList(true)}>
@@ -290,7 +346,7 @@ export default function Orders() {
                   {!o.payment_id && can(user, 'payments.void') && (
                     <Button size="sm" variant="ghost" icon={<BadgeCheck className="size-4" />} onClick={() => setPrepaying(o)} aria-label="Toʻlangan deb belgilash" />
                   )}
-                  <Button size="sm" variant="ghost" icon={<Printer className="size-4" />} onClick={() => void printOrderSticker(o)} aria-label="Chop etish" />
+                  <Button size="sm" variant="ghost" icon={<Pencil className="size-4" />} onClick={() => startEdit(o)} aria-label="Tahrirlash" />
                 </li>
               ))}
             </ul>
@@ -318,6 +374,7 @@ export default function Orders() {
                             <Button size="sm" variant="ghost" icon={<BadgeCheck className="size-4" />} onClick={() => setPrepaying(o)}
                               aria-label={o.prepaid_at ? 'Toʻlangan belgisi' : 'Toʻlangan deb belgilash'} />
                           )}
+                          <Button size="sm" variant="ghost" icon={<Pencil className="size-4" />} onClick={() => startEdit(o)} aria-label="Tahrirlash" />
                           <Button size="sm" variant="ghost" icon={<Printer className="size-4" />} onClick={() => void printOrderSticker(o)} aria-label="Chop etish" />
                           {!o.payment_id && can(user, 'orders.delete') && (
                             <Button size="sm" variant="ghost" icon={<Trash2 className="size-4" />} onClick={() => setRemoving(o)} aria-label="Oʻchirish" />
@@ -330,6 +387,13 @@ export default function Orders() {
               </table>
             </div>
             </>
+          )}
+          {list.data && list.data.total > items.length && !list.loading && (
+            <div className="flex justify-center border-t border-line p-3">
+              <Button size="sm" onClick={() => setLimit((n) => Math.min(2000, Math.max(n, items.length) + 200))} disabled={items.length >= 2000}>
+                {items.length >= 2000 ? 'Qolganini qidiruv orqali toping' : `Yana koʻrsatish (${list.data.total - items.length} ta qoldi)`}
+              </Button>
+            </div>
           )}
           {list.loading && list.data && <div className="flex justify-center p-2 text-ink-3"><Loader2 className="size-4 animate-spin" /></div>}
         </Card>
@@ -431,7 +495,8 @@ function PickBox({ o, picked, onToggle }: { o: Order; picked: boolean; onToggle:
 
 function PaidBadge({ o }: { o: Order }) {
   if (o.payment_id) return <Badge tone="success">{methodLabel(o.paid_method!)}</Badge>;
-  return o.prepaid_at ? <Badge tone="success">Oldin toʻlangan</Badge> : <Badge tone="warn">Toʻlanmagan</Badge>;
+  if (o.prepaid_at) return <Badge tone="success">{o.prepaid_by_name === 'laylak.top' ? 'laylak.top' : 'Oldin toʻlangan'}</Badge>;
+  return <Badge tone="warn">Toʻlanmagan</Badge>;
 }
 
 function IssuedBadge({ o }: { o: Order }) {
