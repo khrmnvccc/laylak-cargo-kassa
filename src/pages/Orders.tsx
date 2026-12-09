@@ -18,12 +18,26 @@ import { DatePicker } from '../components/Pickers';
 
 type Errors = Partial<Record<'clientCode' | 'amount' | 'places' | 'weight' | 'receivedAt', string>>;
 const EMPTY = { clientCode: '', clientName: '', phone: '', orderNo: '', transport: 'Avia', places: '1', weight: '', amountText: '', receivedAt: '', note: '' };
-type Status = 'all' | 'stock' | 'issued' | 'unpaid' | 'paid';
-const STATUSES: Status[] = ['all', 'stock', 'issued', 'unpaid', 'paid'];
-/** A link such as #/orders?status=paid opens that list. */
-const statusFromHash = (): Status => {
-  const v = new URLSearchParams(window.location.hash.split('?')[1] || '').get('status') as Status;
-  return STATUSES.includes(v) ? v : 'all';
+// Two filters apart: where the parcel is, and whether it is paid.
+type Place = 'all' | 'stock' | 'issued';
+type Pay = 'all' | 'unpaid' | 'paid';
+/** A link such as #/orders?status=paid (or ?place=stock&pay=unpaid) opens that list. */
+const hashParams = () => new URLSearchParams(window.location.hash.split('?')[1] || '');
+const placeFromHash = (): Place => {
+  const p = hashParams();
+  const v = p.get('place') || p.get('status');
+  return v === 'stock' || v === 'issued' ? v : 'all';
+};
+const payFromHash = (): Pay => {
+  const p = hashParams();
+  const v = p.get('pay') || p.get('status');
+  return v === 'unpaid' || v === 'paid' ? v : 'all';
+};
+const PLACE_LABEL: Record<Place, string> = { all: '', stock: 'omborda', issued: 'berilgan' };
+const PAY_LABEL: Record<Pay, string> = { all: '', unpaid: 'toʻlanmagan', paid: 'toʻlangan' };
+const listTitle = (place: Place, pay: Pay) => {
+  const words = [PAY_LABEL[pay], PLACE_LABEL[place]].filter(Boolean).join(', ');
+  return words ? words[0].toUpperCase() + words.slice(1) : 'Jami';
 };
 
 export default function Orders() {
@@ -36,7 +50,8 @@ export default function Orders() {
   const [saving, setSaving] = useState(false);
   const [known, setKnown] = useState<string | null>(null);
   const [q, setQ] = useState('');
-  const [status, setStatus] = useState<Status>(statusFromHash);
+  const [place, setPlace] = useState<Place>(placeFromHash);
+  const [pay, setPay] = useState<Pay>(payFromHash);
   const [limit, setLimit] = useState(200);
   // Correcting an order uses the same form as a new one.
   const [editing, setEditing] = useState<Order | null>(null);
@@ -56,8 +71,8 @@ export default function Orders() {
     const id = setTimeout(() => setDebounced(q.trim()), 250);
     return () => clearTimeout(id);
   }, [q]);
-  useEffect(() => setLimit(200), [debounced, status]);
-  const list = useApi<{ items: Order[]; total: number; totalAmount: number }>('/orders', { q: debounced, status: status === 'all' ? '' : status, limit: limit > 200 ? limit : '' }, { keep: true });
+  useEffect(() => setLimit(200), [debounced, place, pay]);
+  const list = useApi<{ items: Order[]; total: number; totalAmount: number }>('/orders', { q: debounced, place: place === 'all' ? '' : place, pay: pay === 'all' ? '' : pay, limit: limit > 200 ? limit : '' }, { keep: true });
   // Orders entered twice; only someone who may delete stickers is shown them.
   const dups = useApi<{ groups: Order[][] }>(can(user, 'orders.delete') ? '/orders/duplicates' : null);
   const dupGroups = dups.data?.groups || [];
@@ -68,7 +83,7 @@ export default function Orders() {
   const [issuing, setIssuing] = useState(false);
   const [issueSaving, setIssueSaving] = useState(false);
   const [deletingMany, setDeletingMany] = useState(false);
-  useEffect(() => setPicked(new Set()), [debounced, status]);
+  useEffect(() => setPicked(new Set()), [debounced, place, pay]);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
   const code = form.clientCode.trim().toUpperCase();
   const amount = Number(form.amountText.replace(/\D/g, '')) || 0;
@@ -300,20 +315,28 @@ export default function Orders() {
         )}
 
         <Card padded={false} className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
-            <div className="relative min-w-0 flex-1">
+          <div className="space-y-2.5 border-b border-line p-3">
+            <div className="relative min-w-0">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" />
               <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ID, ism, buyurtma yoki stiker kodi" className="h-9 pl-9" />
             </div>
-            <div className="max-w-full overflow-x-auto [scrollbar-width:none]">
-              <Segmented value={status} onChange={setStatus}
-              options={[{ value: 'all', label: 'Hammasi' }, { value: 'stock', label: 'Omborda' }, { value: 'issued', label: 'Berilgan' }, { value: 'unpaid', label: 'Toʻlanmagan' }, { value: 'paid', label: 'Toʻlangan' }]} />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="w-11 shrink-0 text-xs font-medium text-ink-3">Tovar</span>
+                <Segmented className="flex min-w-0 flex-1 [&>button]:flex-1" value={place} onChange={setPlace}
+                  options={[{ value: 'all', label: 'Hammasi' }, { value: 'stock', label: 'Omborda' }, { value: 'issued', label: 'Berilgan' }]} />
+              </div>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="w-11 shrink-0 text-xs font-medium text-ink-3">Toʻlov</span>
+                <Segmented className="flex min-w-0 flex-1 [&>button]:flex-1" value={pay} onChange={setPay}
+                  options={[{ value: 'all', label: 'Hammasi' }, { value: 'unpaid', label: 'Toʻlanmagan' }, { value: 'paid', label: 'Toʻlangan' }]} />
+              </div>
             </div>
           </div>
           {list.data && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2 text-[13px] text-ink-2">
               <span className="min-w-0 flex-1">
-              {{ all: 'Jami', stock: 'Omborda', issued: 'Berilgan', unpaid: 'Toʻlanmagan', paid: 'Toʻlangan' }[status]}: <b className="text-ink num">{list.data.total} ta</b> · <b className="text-ink num">{money(list.data.totalAmount)}</b>
+              {listTitle(place, pay)}: <span className="whitespace-nowrap"><b className="text-ink num">{list.data.total} ta</b> · <b className="text-ink num">{money(list.data.totalAmount)}</b></span>
               {list.data.total > items.length && <span className="text-ink-3"> · oxirgi {items.length} tasi koʻrsatilgan</span>}
               </span>
               {items.length > 0 && (
@@ -329,25 +352,25 @@ export default function Orders() {
             <>
             <ul className="divide-y divide-line md:hidden">
               {items.map((o) => (
-                <li key={o.id} className={`flex items-center gap-3 px-4 py-3 ${picked.has(o.id) ? 'bg-surface-2' : ''}`}>
-                  <PickBox o={o} picked={picked.has(o.id)} onToggle={toggle} />
+                <li key={o.id} className={`flex items-start gap-2.5 px-4 py-3 ${picked.has(o.id) ? 'bg-surface-2' : ''}`}>
+                  <div className="w-4 shrink-0 pt-0.5"><PickBox o={o} picked={picked.has(o.id)} onToggle={toggle} /></div>
                   <button type="button" className="min-w-0 flex-1 text-left" onClick={() => openSticker(o.scan_code)}>
-                    <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-sm font-medium text-ink num">{o.client_code}</span>
-                      {o.client_name && <span className="truncate text-xs text-ink-3">{o.client_name}</span>}
+                    <div className="flex items-baseline gap-2">
+                      <span className="shrink-0 text-sm font-semibold text-ink num">{o.client_code}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-ink-3">{o.client_name || ''}</span>
+                      <span className="shrink-0 text-sm font-semibold text-ink num">{money(o.amount)}</span>
                     </div>
                     <div className="mt-0.5 truncate text-xs text-ink-3 num">
-                      {[o.scan_code, o.order_no ? `№${o.order_no}` : '', o.transport, o.weight ? `${o.weight} kg` : '', formatDate(o.received_at)].filter(Boolean).join(' · ')}
+                      {[o.order_no ? `№${o.order_no}` : '', o.transport, o.weight ? `${o.weight} kg` : '', o.scan_code, formatDate(o.received_at)].filter(Boolean).join(' · ')}
                     </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1"><IssuedBadge o={o} /><PaidBadge o={o} /></div>
                   </button>
-                  <div className="shrink-0 text-right">
-                    <div className="text-sm font-semibold text-ink num">{money(o.amount)}</div>
-                    <div className="mt-0.5 flex justify-end gap-1"><IssuedBadge o={o} /><PaidBadge o={o} /></div>
+                  <div className="-my-1 -mr-2 flex shrink-0 flex-col">
+                    {!o.payment_id && can(user, 'payments.void') && (
+                      <Button size="sm" variant="ghost" icon={<BadgeCheck className="size-4" />} onClick={() => setPrepaying(o)} aria-label="Toʻlangan deb belgilash" />
+                    )}
+                    <Button size="sm" variant="ghost" icon={<Pencil className="size-4" />} onClick={() => startEdit(o)} aria-label="Tahrirlash" />
                   </div>
-                  {!o.payment_id && can(user, 'payments.void') && (
-                    <Button size="sm" variant="ghost" icon={<BadgeCheck className="size-4" />} onClick={() => setPrepaying(o)} aria-label="Toʻlangan deb belgilash" />
-                  )}
-                  <Button size="sm" variant="ghost" icon={<Pencil className="size-4" />} onClick={() => startEdit(o)} aria-label="Tahrirlash" />
                 </li>
               ))}
             </ul>

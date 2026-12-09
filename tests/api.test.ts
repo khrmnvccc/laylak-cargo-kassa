@@ -1178,6 +1178,17 @@ test('order stickers: scanning the code shows what is owed and takes the payment
 
   assert.equal((await owner.call('POST', `/payments/${paid.body.payment.id}/void`, { reason: 'xato tur' })).status, 200);
   assert.equal((await visitor.call('GET', `/public/orders/${o.scan_code}.${o.public_token}`)).body.status, 'waiting');
+  // Paid outside the kassa but not handed over yet: the client sees "paid", not "collected".
+  const pre = (await owner.call('POST', '/orders', { clientCode: '691599', orderNo: '691599', amount: 1000 })).body.order;
+  await owner.call('POST', `/orders/${pre.id}/prepaid`, { prepaid: true });
+  const prePage = (await visitor.call('GET', `/public/orders/${pre.scan_code}.${pre.public_token}`)).body;
+  assert.equal(prePage.status, 'paid', JSON.stringify(prePage));
+  assert.ok(prePage.paid_at);
+  await owner.call('POST', `/orders/${pre.id}/issue`, { issued: true });
+  assert.equal((await visitor.call('GET', `/public/orders/${pre.scan_code}.${pre.public_token}`)).body.status, 'collected');
+  await owner.call('DELETE', `/orders/${pre.id}`);
+  const both = (await owner.call('GET', '/orders', undefined, { place: 'stock', pay: 'unpaid', q: o.client_code })).body.items;
+  assert.ok(both.every((x: any) => !x.issued_at && !x.payment_id && !x.prepaid_at));
   assert.equal((await owner.call('GET', `/orders/scan/${o.scan_code}`)).body.order.payment_id, null);
   assert.equal((await owner.call('POST', `/orders/${o.id}/pay`, { method: 'cash' })).status, 200);
 
