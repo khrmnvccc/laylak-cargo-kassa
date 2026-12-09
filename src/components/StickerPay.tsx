@@ -54,10 +54,11 @@ export function StickerPay() {
     if (view.state !== 'ready' || view.saving) return;
     setView({ ...view, saving: 'issue', error: undefined });
     try {
-      const { order } = await api<{ order: Order }>(`/orders/${view.order.id}/issue`, { method: 'POST', body: { issued } });
+      const { order, sitePaid } = await api<{ order: Order; sitePaid?: number }>(`/orders/${view.order.id}/issue`, { method: 'POST', body: { issued } });
       setView({ ...view, order, saving: undefined });
       bump();
-      toast({ tone: 'success', title: issued ? 'Tovar berildi' : 'Omborga qaytarildi', description: `${order.client_code} · stiker ${order.scan_code}` });
+      toast({ tone: 'success', title: issued ? 'Tovar berildi' : 'Omborga qaytarildi',
+        description: `${order.client_code} · stiker ${order.scan_code}${sitePaid ? ` · kassaga ${money(sitePaid)} (laylak.top, karta)` : ''}` });
     } catch (e) {
       setView({ ...view, saving: undefined });
       toast({ tone: 'error', title: 'Saqlanmadi', description: (e as Error).message });

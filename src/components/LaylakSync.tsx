@@ -73,7 +73,7 @@ export function LaylakSync() {
       </button>
 
       <Modal open={open} onClose={() => setOpen(false)} title="laylak.top" size="sm"
-        description="Saytda toʻlangan buyurtmalar har 10 daqiqada shu yerda “Toʻlangan” boʻladi. Kassaga pul qoʻshilmaydi."
+        description="Saytda toʻlangan buyurtmalar har 10 daqiqada shu yerda “Toʻlangan” boʻladi. Pul kassaga tovar berilganda (karta boʻlib) tushadi."
         footer={<>
           <Button onClick={() => setOpen(false)}>Yopish</Button>
           {d.configured && d.settings.enabled && <Button variant="primary" loading={running} icon={<RefreshCw className="size-4" />} onClick={() => void run()}>Hozir tekshirish</Button>}

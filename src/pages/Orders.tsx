@@ -205,8 +205,9 @@ export default function Orders() {
   async function issueMany() {
     setIssueSaving(true);
     try {
-      const { issued } = await api<{ issued: number }>('/orders/issue', { method: 'POST', body: { ids: pickedOrders.map((o) => o.id) } });
-      toast({ tone: 'success', title: `${issued} ta buyurtma berildi` });
+      const { issued, sitePaid, sitePayments } = await api<{ issued: number; sitePaid?: number; sitePayments?: number }>('/orders/issue', { method: 'POST', body: { ids: pickedOrders.map((o) => o.id) } });
+      toast({ tone: 'success', title: `${issued} ta buyurtma berildi`,
+        description: sitePaid ? `laylak.top orqali toʻlangan ${sitePayments} tasi kassaga tushdi: ${money(sitePaid)} (karta)` : undefined });
       setPicked(new Set());
       setIssuing(false);
       bump();

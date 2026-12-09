@@ -2141,6 +2141,21 @@ test('laylak.top: the site list is read whatever its field names, and paid order
   assert.equal(unpaid.length, 1, 'pending on the site stays owed');
   assert.deepEqual((await owner.call('GET', '/balance')).body, before, 'no money comes into the kassa');
 
+  // Handed over: now the site order's sum reaches the kassa as one card payment; put back, it is cancelled.
+  const o1 = paid.find((o: any) => o.order_no === '470001');
+  const given = await owner.call('POST', `/orders/${o1.id}/issue`, { issued: true });
+  assert.equal(given.body.sitePaid, 125000, JSON.stringify(given.body));
+  assert.ok(given.body.order.payment_id);
+  assert.notDeepEqual((await owner.call('GET', '/balance')).body, before, 'the money comes in at hand-over');
+  assert.equal((await owner.call('POST', `/orders/${o1.id}/issue`, { issued: true })).body.sitePaid, 0, 'only once');
+  await owner.call('POST', `/orders/${o1.id}/issue`, { issued: false });
+  assert.deepEqual((await owner.call('GET', '/balance')).body, before, 'put back in the warehouse: the payment is cancelled');
+  const o4 = paid.find((o: any) => o.order_no === '470004');
+  const many = await owner.call('POST', '/orders/issue', { ids: [o4.id] });
+  assert.deepEqual([many.body.issued, many.body.sitePaid, many.body.sitePayments], [1, 50000, 1]);
+  await owner.call('POST', `/orders/${o4.id}/issue`, { issued: false });
+  assert.deepEqual((await owner.call('GET', '/balance')).body, before);
+
   // A mark taken off by hand is not put back by the next check.
   const o3 = paid.find((o: any) => o.order_no === '470003');
   await owner.call('POST', `/orders/${o3.id}/prepaid`, { prepaid: false });
