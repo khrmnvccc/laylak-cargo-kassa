@@ -889,7 +889,48 @@ route('POST', '/orders/:id/prepaid', 'payments.void', async (ctx) => {
   return { order };
 });
 
+const SITE_PAY_NOTE = 'laylak.top orqali toʻlangan';
+
+/**
+ * Orders paid on laylak.top bring no money when they are marked paid; their sum reaches the kassa only
+ * when the parcel is handed over: a card payment is made for each one then (once).
+ */
+async function paySiteOrdersOnIssue(db: any, user: any, ids: string[]) {
+  const rows = (await db.query(
+    `SELECT o.id, o.client_code, o.client_name, o.amount, o.order_no, o.scan_code, o.branch_id FROM orders o
+      WHERE o.id = ANY($1::uuid[]) AND o.deleted_at IS NULL AND o.prepaid_at IS NOT NULL AND o.prepaid_by_name = $2 AND o.amount > 0
+        AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)
+      FOR UPDATE OF o`,
+    [ids, LAYLAK_NAME],
+  )).rows;
+  const made: Array<{ id: string; amount: number; client: string; no: string | null }> = [];
+  for (const o of rows) {
+    const note = `${SITE_PAY_NOTE} · Buyurtma ${o.order_no ? `№${o.order_no}` : o.scan_code} · berildi`;
+    const inserted = await db.query(
+      `INSERT INTO payments (client_code, client_name, amount, method, note, created_by, created_by_name, branch_id, order_nos)
+       VALUES ($1, $2, $3, 'card', $4, $5, $6, $7, $8) RETURNING id`,
+      [o.client_code, o.client_name, o.amount, note, user.id, user.full_name, o.branch_id, o.order_no ? [o.order_no] : null],
+    );
+    const paymentId = inserted.rows[0].id;
+    await db.query(`UPDATE orders SET payment_id = $2, updated_at = NOW() WHERE id = $1`, [o.id, paymentId]);
+    await audit(db, user, 'payment_create', 'payment', paymentId, { clientCode: o.client_code, amount: Number(o.amount), method: 'card', order: o.scan_code, site: true });
+    made.push({ id: paymentId, amount: Number(o.amount), client: o.client_code, no: o.order_no });
+  }
+  return made;
+}
+
+/** Handed over by mistake: the site order's payment made at hand-over is cancelled again. */
+async function voidSitePaymentOnUnissue(db: any, user: any, id: string) {
+  const rows = (await db.query(
+    `UPDATE payments p SET voided_at = NOW(), voided_by = $2, voided_by_name = $3, void_reason = 'Berildi bekor qilindi'
+       FROM orders o WHERE o.id = $1 AND p.id = o.payment_id AND p.voided_at IS NULL AND p.note LIKE $4 RETURNING p.id`,
+    [id, user.id, user.full_name, `${SITE_PAY_NOTE}%`],
+  )).rows;
+  for (const r of rows) await audit(db, user, 'payment_void', 'payment', r.id, { reason: 'Berildi bekor qilindi', site: true });
+}
+
 // Mark a parcel handed out (or, by mistake, back in the warehouse) without taking a payment.
+// An order paid on laylak.top gets its kassa payment now (see paySiteOrdersOnIssue).
 route('POST', '/orders/:id/issue', 'orders.manage', async (ctx) => {
   if (!/^[0-9a-f-]{36}$/i.test(ctx.params.id)) throw new HttpError(404, 'Buyurtma topilmadi');
   const issued = ctx.body?.issued !== false;
@@ -902,9 +943,10 @@ route('POST', '/orders/:id/issue', 'orders.manage', async (ctx) => {
     );
     if (!updated.rows.length) throw new HttpError(404, 'Buyurtma topilmadi');
     await audit(db, ctx.user, issued ? 'order_issue' : 'order_unissue', 'order', ctx.params.id, { scanCode: updated.rows[0].scan_code });
-    return (await db.query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE o.id = $1`, [ctx.params.id])).rows[0];
+    const paid = issued ? await paySiteOrdersOnIssue(db, ctx.user, [ctx.params.id]) : (await voidSitePaymentOnUnissue(db, ctx.user, ctx.params.id), []);
+    return { order: (await db.query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE o.id = $1`, [ctx.params.id])).rows[0], paid };
   });
-  return { order };
+  return { order: order.order, sitePaid: order.paid.reduce((s, p) => s + p.amount, 0) };
 });
 
 // Several orders handed over at once, ticked in the list.
@@ -919,9 +961,10 @@ route('POST', '/orders/issue', 'orders.manage', async (ctx) => {
       [ids, ctx.user!.full_name, ctx.view],
     )).rows;
     for (const r of rows) await audit(db, ctx.user, 'order_issue', 'order', r.id, { scanCode: r.scan_code });
-    return rows.length;
+    const paid = await paySiteOrdersOnIssue(db, ctx.user, rows.map((r: any) => r.id));
+    return { n: rows.length, paid };
   });
-  return { issued };
+  return { issued: issued.n, sitePaid: issued.paid.reduce((s, p) => s + p.amount, 0), sitePayments: issued.paid.length };
 });
 
 // Several ticked orders taken off the list at once. Ones with a live payment stay: cancel the payment first.
@@ -3628,6 +3671,9 @@ async function applyPaidOrders(list: PaidOrder[]) {
         const owed = mine.filter((r: any) => r.unpaid).map((r: any) => r.id);
         if (owed.length && !paidHere.has(no)) {
           await db.query(`UPDATE orders SET prepaid_at = NOW(), prepaid_by_name = $2, updated_at = NOW() WHERE id = ANY($1::uuid[]) AND prepaid_at IS NULL`, [owed, LAYLAK_NAME]);
+          // Already handed over before the site said it was paid: its money reaches the kassa now.
+          const given = (await db.query(`SELECT id FROM orders WHERE id = ANY($1::uuid[]) AND issued_at IS NOT NULL`, [owed])).rows.map((r: any) => r.id);
+          if (given.length) await paySiteOrdersOnIssue(db, { id: null, full_name: LAYLAK_NAME }, given);
           result.marked += 1;
           result.items.push({ no, client: mine[0].client_code, amount: Number(mine[0].amount), added: false });
           record.push([no, mine[0].client_code, Number(mine[0].amount), 'marked']);
