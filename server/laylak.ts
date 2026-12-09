@@ -4,7 +4,8 @@
 //   LAYLAK_ORDERS_URL   the JSON list of orders (the request the admin panel itself makes)
 //   LAYLAK_TOKEN        sent as "Authorization: Bearer …" (optional)
 //   LAYLAK_COOKIE       sent as the Cookie header (optional)
-//   LAYLAK_LOGIN_URL, LAYLAK_USERNAME, LAYLAK_PASSWORD   log in first and use the token it answers with (optional)
+//   LAYLAK_USERNAME, LAYLAK_PASSWORD   log in first (POST /api/auth/login on the same site, or LAYLAK_LOGIN_URL);
+//                       the session cookie it answers with is sent with the list (optional)
 //   LAYLAK_PUSH_KEY     lets laylak.top send paid orders itself to POST /api/laylak/push (optional)
 // The list's shape is not fixed: each order is read by the names its fields usually carry.
 
@@ -132,39 +133,74 @@ export function siteConfigured() {
   return Boolean(process.env.LAYLAK_ORDERS_URL);
 }
 
-async function getJson(url: string, init: RequestInit) {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`laylak.top ${res.status}: ${text.slice(0, 200)}`);
-  try { return JSON.parse(text); } catch { throw new Error('laylak.top JSON qaytarmadi (manzil yoki kalit notoʻgʻri boʻlishi mumkin)'); }
+/** The data inside a Next.js page or RSC answer: every JSON value its lines carry ("5:[…]", self.__next_f.push). */
+export function nextData(text: string): unknown[] {
+  let body = text;
+  if (/<html|__next_f/i.test(text)) {
+    const parts: string[] = [];
+    for (const m of text.matchAll(/self\.__next_f\.push\(\[1,\s*("(?:[^"\\]|\\.)*")\]\)/g)) {
+      try { parts.push(JSON.parse(m[1])); } catch { /* not a string */ }
+    }
+    body = parts.join('');
+  }
+  const out: unknown[] = [];
+  for (const line of body.split('\n')) {
+    const m = line.match(/^[0-9a-z]+:(.*)$/i);
+    const raw = (m ? m[1] : line).replace(/^[A-Z](?=[[{])/, '');
+    if (!/^[[{]/.test(raw)) continue;
+    try { out.push(JSON.parse(raw)); } catch { /* a piece that is not JSON */ }
+  }
+  return out;
 }
 
-async function loginToken(): Promise<string | null> {
-  const url = process.env.LAYLAK_LOGIN_URL;
-  if (!url || !process.env.LAYLAK_USERNAME || !process.env.LAYLAK_PASSWORD) return null;
+async function getData(url: string, init: RequestInit) {
+  const res = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+  if (res.status >= 300 && res.status < 400) throw new Error('laylak.top kirishni soʻradi (login yoki parol notoʻgʻri boʻlishi mumkin)');
+  const text = await res.text();
+  if (!res.ok) throw new Error(`laylak.top ${res.status}: ${text.slice(0, 200)}`);
+  try { return JSON.parse(text); } catch { /* a page, not JSON */ }
+  const data = nextData(text);
+  if (!data.length) throw new Error('laylak.top maʼlumot qaytarmadi (manzil notoʻgʻri boʻlishi mumkin)');
+  return { next: null, data };
+}
+
+/** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
+async function login(): Promise<{ token?: string; cookie?: string } | null> {
   const u = process.env.LAYLAK_USERNAME, p = process.env.LAYLAK_PASSWORD;
-  const body = await getJson(url, {
-    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ username: u, login: u, phone: u, email: u, password: p }),
+  if (!u || !p) return null;
+  const url = process.env.LAYLAK_LOGIN_URL || new URL('/api/auth/login', process.env.LAYLAK_ORDERS_URL).toString();
+  const res = await fetch(url, {
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20_000),
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ login: u, password: p, remember: true }),
   });
-  const f = flatten(body && typeof body === 'object' ? body : {});
-  const token = pick(f, (k, v) => typeof v === 'string' && /(^|\.)(access_?token|token|access|jwt)$/.test(k));
-  if (!token) throw new Error('laylak.top: kirishda token qaytmadi');
-  return String(token);
+  const text = await res.text();
+  if (!res.ok) throw new Error(res.status === 401 ? 'laylak.top: login yoki parol notoʻgʻri' : `laylak.top kirish ${res.status}`);
+  const cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+  let token: string | undefined;
+  try {
+    const f = flatten(JSON.parse(text) || {});
+    const t = pick(f, (k, v) => typeof v === 'string' && /(^|\.)(access_?token|token|jwt)$/.test(k));
+    if (t) token = String(t);
+  } catch { /* not JSON */ }
+  if (!cookie && !token) throw new Error('laylak.top: kirildi, lekin sessiya qaytmadi');
+  return { token, cookie };
 }
 
 /** Reads the site's order list, following "next" pages (at most 20). */
 export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number }> {
   const url = process.env.LAYLAK_ORDERS_URL;
   if (!url) throw new Error('laylak.top manzili sozlanmagan');
-  const token = process.env.LAYLAK_TOKEN || (await loginToken());
-  const headers: Record<string, string> = { accept: 'application/json' };
+  const session = await login();
+  const token = process.env.LAYLAK_TOKEN || session?.token;
+  const headers: Record<string, string> = { accept: 'application/json, text/x-component, text/html' };
   if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
-  if (process.env.LAYLAK_COOKIE) headers.cookie = process.env.LAYLAK_COOKIE;
+  const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
+  if (cookie) headers.cookie = cookie;
   const all = { orders: [] as PaidOrder[], seen: 0, read: 0 };
   let next: string | null = url;
   for (let page = 0; next && page < 20; page += 1) {
-    const body: any = await getJson(next, { headers });
+    const body: any = await getData(next, { headers });
     const got = paidOrdersIn(body);
     all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
     const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
