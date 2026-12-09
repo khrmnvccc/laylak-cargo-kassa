@@ -2170,7 +2170,7 @@ test('laylak.top: the server reads the site itself (with its key, page after pag
     seen.push(`${req.url} ${req.headers.authorization}`);
     res.setHeader('content-type', 'application/json');
     if (req.url === '/api/orders?page=2') res.end(JSON.stringify({ results: [{ number: '490002', client: 'SSS-490002', price: 30000, payment_status: 'completed' }], next: null }));
-    else if (req.url === '/broken') res.end('<html>login</html>');
+    else if (req.url === '/broken') res.end('oops');
     else res.end(JSON.stringify({ results: [{ number: '490001', client: 'SSS-490001', price: 20000, payment_status: 'paid' }, { number: '490003', client: 'SSS-490003', price: 1000, payment_status: 'unpaid' }], next: '/api/orders?page=2' }));
   });
   await new Promise<void>((r) => server.listen(0, r));
@@ -2191,10 +2191,61 @@ test('laylak.top: the server reads the site itself (with its key, page after pag
     await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
     const bad = (await new Client().call('GET', '/cron/daily')).body.laylak;
     assert.equal(bad.ok, false);
-    assert.match((await owner.call('GET', '/laylak')).body.status.error, /JSON/);
+    assert.match((await owner.call('GET', '/laylak')).body.status.error, /JSON|maʼlumot/);
   } finally {
     delete process.env.LAYLAK_ORDERS_URL;
     delete process.env.LAYLAK_TOKEN;
+    server.close();
+  }
+});
+
+test('laylak.top admin panel: logs in like the panel, reads the paid tabs\' table, every order there counts as paid', async () => {
+  const { createServer } = await import('node:http');
+  const row = (name: string, code: string, no: string, sum: string) =>
+    `<tr class="r"><td><input type="checkbox"></td><td><b>${name}</b></td><td>${code}</td><td>Buyurtma № ${no}</td><td><span>Avia</span></td><td>2</td><td>0.3 kg</td><td>${sum} so&#x2BB;m</td><td>Saqlash 4k</td><td>—</td></tr>`;
+  const page = `<html><body><table><thead><tr><th>MIJOZ</th></tr></thead><tbody>${row('Albus', 'TTT-106514', '118424', '35&nbsp;400')}${row('Umirova Zebo', 'TTT-103203', '744857', '247 800')}</tbody></table>
+    <script>self.__next_f.push([1,"1:[\\"$\\",\\"div\\",null,{}]\\n"])</script></body></html>`;
+  let logins = 0;
+  const server = createServer((req, res) => {
+    if (req.url === '/api/auth/login') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const b = JSON.parse(body);
+        logins += 1;
+        if (b.login !== 'kassa' || b.password !== 'secret' || b.remember !== true) { res.statusCode = 401; res.end('{"ok":false}'); return; }
+        res.setHeader('set-cookie', ['session=s1; Path=/; HttpOnly']);
+        res.setHeader('content-type', 'application/json');
+        res.end('{"ok":true,"value":{"redirectTo":"/"}}');
+      });
+      return;
+    }
+    if (req.headers.cookie !== 'session=s1') { res.statusCode = 307; res.setHeader('location', '/login'); res.end(); return; }
+    res.setHeader('content-type', 'text/html');
+    res.end(req.url === '/orders?tab=warehouse' ? page : '<html><body><table><tbody></tbody></table></body></html>');
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/orders?tab=checking, ${base}/orders?tab=warehouse`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  process.env.LAYLAK_USERNAME = 'kassa';
+  process.env.LAYLAK_PASSWORD = 'secret';
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const run = await owner.call('POST', '/laylak/run');
+    assert.equal(run.status, 200, JSON.stringify(run.body));
+    assert.equal(run.body.status.ok, true, run.body.status.error);
+    assert.deepEqual([run.body.status.paid, run.body.status.added], [2, 2]);
+    assert.equal(logins, 1);
+    const got = (await owner.call('GET', '/orders', undefined, { q: '744857' })).body.items[0];
+    assert.deepEqual([got.client_code, got.client_name, got.amount, got.transport, got.weight, got.prepaid_by_name], ['103203', 'Umirova Zebo', 247800, 'Avia', 0.3, 'laylak.top']);
+    process.env.LAYLAK_PASSWORD = 'wrong';
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    assert.match((await owner.call('POST', '/laylak/run')).body.status.error, /parol/);
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_PAID_TABS', 'LAYLAK_USERNAME', 'LAYLAK_PASSWORD']) delete process.env[k];
     server.close();
   }
 });
