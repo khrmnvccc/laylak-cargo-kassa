@@ -9,8 +9,8 @@ export type PageWho = 'all' | 'boss' | 'owner';
 export interface PageSetting { paused?: boolean; who?: PageWho; label?: string }
 export type PageSettings = Partial<Record<PageKey, PageSetting>>;
 
-/** Until the owner changes anything: Buyurtmalar stays paused, as it was before this setting existed. */
-export const DEFAULT_PAGE_SETTINGS: PageSettings = { orders: { paused: true } };
+/** Until the owner changes anything every page is open (Buyurtmalar was paused until 2026-12-09). */
+export const DEFAULT_PAGE_SETTINGS: PageSettings = {};
 
 /** Pages that can never be paused or hidden, so nobody loses their way back. */
 export const ALWAYS_OPEN: readonly PageKey[] = ['settings'];

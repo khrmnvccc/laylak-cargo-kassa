@@ -545,7 +545,23 @@ const SCHEMA_V23_SQL = `
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS order_nos TEXT[];
 `;
 
-const SCHEMA_VERSION = 23;
+// v24: laylak.top order numbers already handled (marked paid or added), so each is done once;
+// and Buyurtmalar comes back from its pause (Jarvis asked for it on 2026-12-09).
+const SCHEMA_V24_SQL = `
+CREATE TABLE IF NOT EXISTS laylak_synced (
+  order_no TEXT PRIMARY KEY,
+  client_code TEXT,
+  amount BIGINT,
+  status TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS laylak_synced_created_idx ON laylak_synced(created_at DESC);
+ALTER TABLE laylak_synced ENABLE ROW LEVEL SECURITY;
+UPDATE app_meta SET value = jsonb_set(value, '{orders}', (value->'orders') - 'paused'), updated_at = NOW()
+ WHERE key = 'pages' AND jsonb_typeof(value->'orders') = 'object';
+`;
+
+const SCHEMA_VERSION = 24;
 
 export function ensureSchema(): Promise<void> {
   if (!globalForPool.__kassaSchema) {
@@ -596,6 +612,7 @@ async function migrate() {
       if (current < 21) await client.query(SCHEMA_V21_SQL);
       if (current < 22) await client.query(SCHEMA_V22_SQL);
       if (current < 23) await client.query(SCHEMA_V23_SQL);
+      if (current < 24) await client.query(SCHEMA_V24_SQL);
       await client.query(
         `INSERT INTO app_meta (key, value) VALUES ('schema_version', $1::jsonb)
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
