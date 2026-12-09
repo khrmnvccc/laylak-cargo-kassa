@@ -530,6 +530,11 @@ route('GET', '/orders', 'orders.manage', async (ctx) => {
   if (ctx.query.status === 'paid') where.push(`NOT ${UNPAID_SQL}`);
   if (ctx.query.status === 'stock') where.push('o.issued_at IS NULL');
   if (ctx.query.status === 'issued') where.push('o.issued_at IS NOT NULL');
+  // The two filters of the list, apart: where the parcel is, and whether it is paid.
+  if (ctx.query.place === 'stock') where.push('o.issued_at IS NULL');
+  if (ctx.query.place === 'issued') where.push('o.issued_at IS NOT NULL');
+  if (ctx.query.pay === 'unpaid') where.push(UNPAID_SQL);
+  if (ctx.query.pay === 'paid') where.push(`NOT ${UNPAID_SQL}`);
   const [items, count] = await Promise.all([
     query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC LIMIT ${limit}`, args),
     query(`SELECT COUNT(*)::int AS n, COALESCE(SUM(o.amount), 0)::bigint AS amount FROM ${ORDER_FROM} WHERE ${where.join(' AND ')}`, args),
@@ -790,13 +795,15 @@ route('GET', '/public/orders/:ref', 'public', async (ctx) => {
   const rows = await query<Record<string, any>>(
     `SELECT o.scan_code, o.client_code, COALESCE(o.client_name, c.full_name) AS client_name, o.order_no, o.transport,
             o.places, o.weight::float8 AS weight, o.amount, to_char(o.received_at, 'YYYY-MM-DD') AS received_at,
-            CASE WHEN p.voided_at IS NULL THEN p.paid_at ELSE o.prepaid_at END AS paid_at
+            CASE WHEN p.id IS NOT NULL AND p.voided_at IS NULL THEN p.paid_at ELSE o.prepaid_at END AS paid_at, o.issued_at
        FROM ${ORDER_FROM} WHERE o.scan_code = $1 AND o.public_token = $2 AND o.deleted_at IS NULL`,
     [ref[1], ref[2]],
   );
   if (!rows.length) throw new HttpError(404, 'Buyurtma topilmadi');
   const { client_name, ...order } = rows[0];
-  return { ...order, client_name: shortName(client_name), status: order.paid_at ? 'collected' : 'waiting' };
+  // Paid on the site but still in the warehouse is "paid", not "collected": only a hand-over collects it.
+  const status = !order.paid_at ? 'waiting' : order.issued_at ? 'collected' : 'paid';
+  return { ...order, client_name: shortName(client_name), status };
 });
 
 /** "Abdumalikova Muslima Odil qizi" → "Abdumalikova M." */

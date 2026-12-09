@@ -107,23 +107,28 @@
       if (!res.ok) { empty('Buyurtma topilmadi', 'Bu stiker bekor qilingan yoki notoʻgʻri. Savol boʻlsa, adminga yozing.'); return; }
       var o = res.body;
       var done = o.status === 'collected';
+      var paid = o.status === 'paid' || (done && o.paid_at);
+      var badge = done ? '<span class="badge ok">✓ Olib ketildi</span>'
+        : paid ? '<span class="badge ok">✓ Toʻlangan · omborda</span>'
+        : '<span class="badge wait">● Toʻlov kutilmoqda</span>';
       var rows = [
         ['Buyurtma raqami', o.order_no ? '№ ' + o.order_no : ''],
-        ['Holati', done
-          ? '<span class="badge ok">✓ Olib ketildi</span>'
-          : '<span class="badge wait">● Toʻlov kutilmoqda</span>', true],
+        ['Holati', badge, true],
         ['Mijoz ID', o.client_code],
         ['Mijoz', o.client_name],
         ['Usul', o.transport],
         ['Joylar soni', o.places ? o.places + ' ta' : ''],
         ['Vazn', o.weight != null ? o.weight + ' kg' : ''],
         ['Qabul qilingan sana', day(o.received_at)],
-        done ? ['Olib ketilgan vaqt', when(o.paid_at)] : null,
+        paid && o.paid_at ? ['Toʻlangan vaqt', when(o.paid_at)] : null,
+        done ? ['Olib ketilgan vaqt', when(o.issued_at || o.paid_at)] : null,
       ].filter(function (r) { return r && r[1]; });
       box.innerHTML = '<h1>' + ICON + 'Buyurtma maʼlumotlari</h1>'
         + '<table>' + rows.map(function (r) { return '<tr><th>' + esc(r[0]) + '</th><td class="num">' + (r[2] ? r[1] : esc(r[1])) + '</td></tr>'; }).join('') + '</table>'
-        + '<div class="due"><span>' + (done ? 'Toʻlangan' : 'Toʻlov summasi') + '</span><b class="num">' + esc(money(o.amount)) + '</b></div>'
-        + (done ? '' : '<p class="note">Buyurtmani kassada toʻlov qilib olib ketishingiz mumkin. Stikerni kassirga koʻrsating.</p>');
+        + '<div class="due"><span>' + (paid ? 'Toʻlangan' : 'Toʻlov summasi') + '</span><b class="num">' + esc(money(o.amount)) + '</b></div>'
+        + (done ? '' : paid
+          ? '<p class="note">Toʻlov qabul qilingan. Buyurtmani olib ketish uchun stikerni kassirga koʻrsating.</p>'
+          : '<p class="note">Buyurtmani kassada toʻlov qilib olib ketishingiz mumkin. Stikerni kassirga koʻrsating.</p>');
     })
     .catch(function () { empty('Internet yoʻq', 'Sahifani birozdan keyin yangilang.'); });
 })();
