@@ -204,7 +204,10 @@ async function getData(url: string, init: RequestInit) {
   const table = tableRows(text);
   const rows = table.length ? table : textRows(text);
   if (!data.length && !rows.length && !/<html/i.test(text)) throw new Error('laylak.top maʼlumot qaytarmadi (manzil notoʻgʻri boʻlishi mumkin)');
-  return { next: null, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length };
+  const title = (text.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim().slice(0, 60);
+  const loginPage = /type=["']?password|name=["']?password|\bParol\b/i.test(text);
+  const apis = [...new Set(text.match(/\/api\/[a-z0-9_\-/]+/gi) || [])].filter((a) => !/\/api\/auth\//i.test(a)).slice(0, 5);
+  return { next: null, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
 }
 
 /** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
@@ -287,7 +290,7 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: nu
       // The page's data did not hold readable orders: take its table instead.
       if (!got.read && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, assumePaid);
       all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
-      all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta` : undefined);
+      all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta${body.title ? `, sarlavha “${body.title}”` : ''}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}${body.apis?.length ? `, ${body.apis.join(' ')}` : ''}` : undefined);
       const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
       next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
     }
