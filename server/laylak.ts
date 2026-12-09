@@ -4,7 +4,8 @@
 //   LAYLAK_ORDERS_URL   the JSON list of orders (the request the admin panel itself makes)
 //   LAYLAK_TOKEN        sent as "Authorization: Bearer …" (optional)
 //   LAYLAK_COOKIE       sent as the Cookie header (optional)
-//   LAYLAK_LOGIN_URL, LAYLAK_USERNAME, LAYLAK_PASSWORD   log in first and use the token it answers with (optional)
+//   LAYLAK_USERNAME, LAYLAK_PASSWORD   log in first (POST /api/auth/login on the same site, or LAYLAK_LOGIN_URL);
+//                       the session cookie it answers with is sent with the list (optional)
 //   LAYLAK_PUSH_KEY     lets laylak.top send paid orders itself to POST /api/laylak/push (optional)
 // The list's shape is not fixed: each order is read by the names its fields usually carry.
 
@@ -79,7 +80,7 @@ export function readSiteOrder(raw: unknown): (PaidOrder & { paid: boolean | null
   const amountRaw = pick(f, (k, v) => /^(total_?(price|amount|sum|cost)?|amount|price|sum|summa|narx|cost|to_?pay|payment_?amount|paid_?amount|final_?price)$/.test(last(k)) && num(v) > 0);
   const amount = Math.round(num(amountRaw));
   if (!Number.isFinite(amount) || amount <= 0) return null;
-  const name = pick(f, (k, v) => typeof v === 'string' && /(full_?name|fio|^name$|client\.name|user\.name|customer\.name|first_?name)/.test(k) && !/product|item|city|branch/.test(k));
+  const name = pick(f, (k, v) => typeof v === 'string' && /(full_?name|fio|^name$|^client_?name$|client\.name|user\.name|customer\.name|first_?name)/.test(k) && !/product|item|city|branch/.test(k));
   const phone = pick(f, (k, v) => /phone|tel/.test(last(k)) && /\d{7,}/.test(String(v).replace(/\D/g, '')));
   const paidAtRaw = pick(f, (k, v) => /^(paid_?at|payment_?date|paid_?date|payed_?at)$/.test(last(k)) && Number.isFinite(Date.parse(String(v))));
   const weight = num(pick(f, (k) => /weight|vazn|kg/.test(last(k))));
@@ -128,47 +129,121 @@ export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidO
   return { orders, seen: list.length, read };
 }
 
+/** With only the login and password set: the admin panel's Tekshiruvda and Omborda tabs, where every order is paid. */
+const PANEL_PAID_TABS = ['https://admin.laylak.top/orders?tab=review', 'https://admin.laylak.top/orders?tab=warehouse'];
+const panelOnly = () => !process.env.LAYLAK_ORDERS_URL && Boolean(process.env.LAYLAK_USERNAME && process.env.LAYLAK_PASSWORD);
+
 export function siteConfigured() {
-  return Boolean(process.env.LAYLAK_ORDERS_URL);
+  return Boolean(process.env.LAYLAK_ORDERS_URL) || panelOnly();
 }
 
-async function getJson(url: string, init: RequestInit) {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+/** The data inside a Next.js page or RSC answer: every JSON value its lines carry ("5:[…]", self.__next_f.push). */
+export function nextData(text: string): unknown[] {
+  let body = text;
+  if (/<html|__next_f/i.test(text)) {
+    const parts: string[] = [];
+    for (const m of text.matchAll(/self\.__next_f\.push\(\[1,\s*("(?:[^"\\]|\\.)*")\]\)/g)) {
+      try { parts.push(JSON.parse(m[1])); } catch { /* not a string */ }
+    }
+    body = parts.join('');
+  }
+  const out: unknown[] = [];
+  for (const line of body.split('\n')) {
+    const m = line.match(/^[0-9a-z]+:(.*)$/i);
+    const raw = (m ? m[1] : line).replace(/^[A-Z](?=[[{])/, '');
+    if (!/^[[{]/.test(raw)) continue;
+    try { out.push(JSON.parse(raw)); } catch { /* a piece that is not JSON */ }
+  }
+  return out;
+}
+
+async function getData(url: string, init: RequestInit) {
+  const res = await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+  if (res.status >= 300 && res.status < 400) throw new Error('laylak.top kirishni soʻradi (login yoki parol notoʻgʻri boʻlishi mumkin)');
   const text = await res.text();
   if (!res.ok) throw new Error(`laylak.top ${res.status}: ${text.slice(0, 200)}`);
-  try { return JSON.parse(text); } catch { throw new Error('laylak.top JSON qaytarmadi (manzil yoki kalit notoʻgʻri boʻlishi mumkin)'); }
+  try { return JSON.parse(text); } catch { /* a page, not JSON */ }
+  const data = nextData(text);
+  const rows = tableRows(text);
+  if (!data.length && !rows.length && !/<html/i.test(text)) throw new Error('laylak.top maʼlumot qaytarmadi (manzil notoʻgʻri boʻlishi mumkin)');
+  return { next: null, data, rows };
 }
 
-async function loginToken(): Promise<string | null> {
-  const url = process.env.LAYLAK_LOGIN_URL;
-  if (!url || !process.env.LAYLAK_USERNAME || !process.env.LAYLAK_PASSWORD) return null;
+/** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
+async function login(): Promise<{ token?: string; cookie?: string } | null> {
   const u = process.env.LAYLAK_USERNAME, p = process.env.LAYLAK_PASSWORD;
-  const body = await getJson(url, {
-    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ username: u, login: u, phone: u, email: u, password: p }),
+  if (!u || !p) return null;
+  const url = process.env.LAYLAK_LOGIN_URL || new URL('/api/auth/login', process.env.LAYLAK_ORDERS_URL?.split(/[\s,]+/)[0] || PANEL_PAID_TABS[0]).toString();
+  const res = await fetch(url, {
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20_000),
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ login: u, password: p, remember: true }),
   });
-  const f = flatten(body && typeof body === 'object' ? body : {});
-  const token = pick(f, (k, v) => typeof v === 'string' && /(^|\.)(access_?token|token|access|jwt)$/.test(k));
-  if (!token) throw new Error('laylak.top: kirishda token qaytmadi');
-  return String(token);
+  const text = await res.text();
+  if (!res.ok) throw new Error(res.status === 401 ? 'laylak.top: login yoki parol notoʻgʻri' : `laylak.top kirish ${res.status}`);
+  const cookie = res.headers.getSetCookie().map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+  let token: string | undefined;
+  try {
+    const f = flatten(JSON.parse(text) || {});
+    const t = pick(f, (k, v) => typeof v === 'string' && /(^|\.)(access_?token|token|jwt)$/.test(k));
+    if (t) token = String(t);
+  } catch { /* not JSON */ }
+  if (!cookie && !token) throw new Error('laylak.top: kirildi, lekin sessiya qaytmadi');
+  return { token, cookie };
 }
 
-/** Reads the site's order list, following "next" pages (at most 20). */
+/**
+ * The admin panel draws its table on the server (Next.js): a row reads "Ism · TTT-102361 · Buyurtma № 174032 ·
+ * Avia · 2 · 0.3 kg · 35 400 soʻm …". Read from the page's own table when its data is not found as JSON.
+ */
+export function tableRows(html: string): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const m of html.matchAll(/<tr[\s>][\s\S]*?<\/tr>/gi)) {
+    const cells = [...m[0].matchAll(/<td[\s>]([\s\S]*?)<\/td>/gi)].map((c) => c[1].replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_m, d) => String.fromCodePoint(Number(d))).replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim());
+    if (!cells.length) continue;
+    const text = cells.join(' | ');
+    const code = text.match(/\b([A-Z]{1,6}-\d{3,})\b/)?.[1];
+    const no = text.match(/(?:Buyurtma\s*)?№\s*(\d{6})\b/)?.[1];
+    const sum = text.match(/(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{4,})\s*so['ʻ’`]?m/i)?.[1];
+    if (!code || !no || !sum) continue;
+    const weight = text.match(/(\d+(?:[.,]\d+)?)\s*kg\b/i)?.[1];
+    const name = cells.find((c) => c && !c.includes(code) && !/№|so['ʻ’`]?m|kg\b|^\d+$|^—$/.test(c));
+    out.push({
+      orderNo: no, clientCode: code, amount: Number(sum.replace(/\D/g, '')),
+      clientName: name || '', transport: /avia/i.test(text) ? 'Avia' : /avto/i.test(text) ? 'Avto' : '',
+      weight: weight ? weight.replace(',', '.') : undefined,
+    });
+  }
+  return out;
+}
+
+/**
+ * Reads the site's order lists, following "next" pages (at most 20 each). LAYLAK_ORDERS_URL may hold several
+ * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
+ * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
+ */
 export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number }> {
-  const url = process.env.LAYLAK_ORDERS_URL;
-  if (!url) throw new Error('laylak.top manzili sozlanmagan');
-  const token = process.env.LAYLAK_TOKEN || (await loginToken());
-  const headers: Record<string, string> = { accept: 'application/json' };
+  const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
+  if (!urls.length) throw new Error('laylak.top manzili sozlanmagan');
+  const assumePaid = panelOnly() || process.env.LAYLAK_PAID_TABS === '1';
+  const session = await login();
+  const token = process.env.LAYLAK_TOKEN || session?.token;
+  const headers: Record<string, string> = { accept: 'application/json, text/x-component, text/html' };
   if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
-  if (process.env.LAYLAK_COOKIE) headers.cookie = process.env.LAYLAK_COOKIE;
+  const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
+  if (cookie) headers.cookie = cookie;
   const all = { orders: [] as PaidOrder[], seen: 0, read: 0 };
-  let next: string | null = url;
-  for (let page = 0; next && page < 20; page += 1) {
-    const body: any = await getJson(next, { headers });
-    const got = paidOrdersIn(body);
-    all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
-    const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
-    next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
+  for (const url of urls) {
+    let next: string | null = url;
+    for (let page = 0; next && page < 20; page += 1) {
+      const body: any = await getData(next, { headers });
+      let got = paidOrdersIn(body.rows ? { data: body.data } : body, assumePaid);
+      // The page's data did not hold readable orders: take its table instead.
+      if (!got.read && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, assumePaid);
+      all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
+      const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
+      next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
+    }
   }
   return all;
 }

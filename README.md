@@ -73,5 +73,6 @@ DATABASE_URL=postgres://.../test_db npm test   # API integratsion testlari (faqa
 Saytda toʻlangan buyurtmalar har 10 daqiqada Buyurtmalar oynasida “Toʻlangan” (laylak.top) boʻladi; kassaga pul qoʻshilmaydi.
 Kassada yoʻq buyurtma toʻlangan holda qoʻshiladi. Har bir buyurtma raqami bir marta ishlanadi. Vercel → Settings → Environment Variables:
 
-- `LAYLAK_ORDERS_URL`: buyurtmalar roʻyxati (JSON) manzili, `LAYLAK_TOKEN` yoki `LAYLAK_COOKIE` (yoki `LAYLAK_LOGIN_URL` + `LAYLAK_USERNAME` + `LAYLAK_PASSWORD`).
+- Eng oddiy yoʻl: faqat `LAYLAK_USERNAME` va `LAYLAK_PASSWORD` (admin panel login va paroli). Server panelga oʻzi kiradi va Tekshiruvda (`?tab=review`) hamda Omborda (`?tab=warehouse`) boʻlimlaridagi hamma buyurtmani toʻlangan deb oladi.
+- Boshqa manba uchun: `LAYLAK_ORDERS_URL`: buyurtmalar roʻyxati (JSON) manzili, `LAYLAK_TOKEN` yoki `LAYLAK_COOKIE` (yoki `LAYLAK_LOGIN_URL` + `LAYLAK_USERNAME` + `LAYLAK_PASSWORD`).
 - `LAYLAK_PUSH_KEY` (ixtiyoriy, 16+ belgi): sayt oʻzi `POST /api/laylak/push` ga `x-laylak-key` bilan toʻlangan buyurtmalarni yuborishi uchun.
