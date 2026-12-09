@@ -2250,6 +2250,18 @@ test('laylak.top admin panel: logs in like the panel, reads the paid tabs\' tabl
   }
 });
 
+test('laylak.top admin panel page: orders are found deep in the page data, or in its plain text when there is no table', async () => {
+  const { paidOrdersIn, textRows, nextData } = await import('../server/laylak.js');
+  const flight = '0:["$","div",null,{"children":["$","$L5",null,{"initial":{"rows":[{"id":"88f44c2b","orderNumber":"174032","customer":{"fullName":"Jorayev M","code":"TTT-102361"},"pricing":{"total":"$n35400"},"shipping":"AVIA"}]}}]}]';
+  const html = `<html><body><script>self.__next_f.push([1,${JSON.stringify(flight + '\n')}])</script></body></html>`;
+  const deep = paidOrdersIn({ data: nextData(html) }, true);
+  assert.deepEqual(deep.orders.map((o) => [o.orderNo, o.clientCode, o.amount]), [['174032', 'TTT-102361', 35400]]);
+  const divs = '<div class="row"><div><b>Albus</b></div><div>TTT-106514</div><div>Buyurtma &#8470; 118424</div><div>Avia</div><div>2</div><div>0.3 kg</div><div>35&nbsp;400 so\u02bbm</div></div>';
+  assert.deepEqual(textRows(divs), [{ orderNo: '118424', clientCode: 'TTT-106514', amount: 35400, transport: 'Avia', weight: '0.3' }]);
+  const unknown = paidOrdersIn({ data: [{ a: '999999', b: 'x' }] }, true);
+  assert.equal(unknown.hint, 'a,b', 'the field names of what looked like an order are told, to fix the reading');
+});
+
 test('an order is corrected in Buyurtmalar; a paid one keeps its sum and client', async () => {
   const owner = new Client();
   await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
