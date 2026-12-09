@@ -129,8 +129,12 @@ export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidO
   return { orders, seen: list.length, read };
 }
 
+/** With only the login and password set: the admin panel's Tekshiruvda and Omborda tabs, where every order is paid. */
+const PANEL_PAID_TABS = ['https://admin.laylak.top/orders?tab=review', 'https://admin.laylak.top/orders?tab=warehouse'];
+const panelOnly = () => !process.env.LAYLAK_ORDERS_URL && Boolean(process.env.LAYLAK_USERNAME && process.env.LAYLAK_PASSWORD);
+
 export function siteConfigured() {
-  return Boolean(process.env.LAYLAK_ORDERS_URL);
+  return Boolean(process.env.LAYLAK_ORDERS_URL) || panelOnly();
 }
 
 /** The data inside a Next.js page or RSC answer: every JSON value its lines carry ("5:[…]", self.__next_f.push). */
@@ -169,7 +173,7 @@ async function getData(url: string, init: RequestInit) {
 async function login(): Promise<{ token?: string; cookie?: string } | null> {
   const u = process.env.LAYLAK_USERNAME, p = process.env.LAYLAK_PASSWORD;
   if (!u || !p) return null;
-  const url = process.env.LAYLAK_LOGIN_URL || new URL('/api/auth/login', process.env.LAYLAK_ORDERS_URL).toString();
+  const url = process.env.LAYLAK_LOGIN_URL || new URL('/api/auth/login', process.env.LAYLAK_ORDERS_URL?.split(/[\s,]+/)[0] || PANEL_PAID_TABS[0]).toString();
   const res = await fetch(url, {
     method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(20_000),
     headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -219,9 +223,9 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
 export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number }> {
-  const urls = String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
+  const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
   if (!urls.length) throw new Error('laylak.top manzili sozlanmagan');
-  const assumePaid = process.env.LAYLAK_PAID_TABS === '1';
+  const assumePaid = panelOnly() || process.env.LAYLAK_PAID_TABS === '1';
   const session = await login();
   const token = process.env.LAYLAK_TOKEN || session?.token;
   const headers: Record<string, string> = { accept: 'application/json, text/x-component, text/html' };
