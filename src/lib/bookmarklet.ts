@@ -25,6 +25,10 @@ function grab(url: string, prefix: string) {
     return found;
   };
   const rows = pageRows();
+  // Which tab of the panel the list comes from: Tekshiruvda and Omborda are paid, "Toʻlov kutilmoqda" is not.
+  const tabName = new URLSearchParams(location.search).get('tab') || '';
+  const tab = /^(review|warehouse)$/i.test(tabName) ? 'paid' : !tabName && /\/orders\/?$/.test(location.pathname) ? 'unpaid' : '';
+  prefix += `#laylak-tab=${tab}\n`;
   const shown = (el: Element) => {
     for (let e: Element | null = el; e; e = e.parentElement) {
       const st = getComputedStyle(e);

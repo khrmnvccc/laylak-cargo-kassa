@@ -15,6 +15,27 @@ export interface ImportOrderRow {
   amount: number;
   /** Paid already in the admin panel: added to the kassa as paid, with no payment. */
   paid?: boolean;
+  /** The day it was received, worked out from the panel's "3 kun" (received 3 days ago). */
+  receivedAt?: string;
+}
+
+/** "3 kun" / "3 kun oldin" / "bugun" / "kecha" → the day that many days before today (Tashkent). */
+export function daysAgoDate(days: number, today: string): string {
+  const d = new Date(`${today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+const DAYS_RE = /(?:^|\s)(\d{1,4})\s*kun(?:\s*oldin)?(?=\s|$)|(?:^|\s)(bugun|kecha)(?=\s|$)/i;
+const daysIn = (text: string): number | null => {
+  const m = text.match(DAYS_RE);
+  if (!m) return null;
+  return m[1] != null ? Number(m[1]) : /bugun/i.test(m[2]) ? 0 : 1;
+};
+
+/** The admin panel tab the bookmark took the list from: "paid" (Tekshiruvda, Omborda), "unpaid" or "". */
+export function panelTab(text: string): { tab: 'paid' | 'unpaid' | ''; text: string } {
+  const m = text.match(/^#laylak-tab=(paid|unpaid|)\r?\n/);
+  return m ? { tab: m[1] as 'paid' | 'unpaid' | '', text: text.slice(m[0].length) } : { tab: '', text };
 }
 
 const CODE_RE = /^[A-Z]{1,6}-?\d{3,}$/i;
@@ -84,6 +105,7 @@ function fromLine(line: string, prev: string): ImportOrderRow | null {
   const transport = after.match(/\b(avia|avto|standart)\b(?:\s+(\d{1,4})\b(?!\s*(?:kg|[.,]\d)))?/i);
   const weight = after.match(/(\d+(?:[.,]\d+)?)\s*kg/i);
   const sum = after.match(/(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)\s*so.?m/i);
+  const days = daysIn(sum ? after.slice(after.indexOf(sum[0]) + sum[0].length) : after);
   return {
     ...blank(),
     clientCode: code[1].toUpperCase(),
@@ -93,7 +115,8 @@ function fromLine(line: string, prev: string): ImportOrderRow | null {
     places: transport?.[2] ? Number(transport[2]) : null,
     weight: weight ? Number(weight[1].replace(',', '.')) : null,
     amount: sum ? Number(digits(sum[1])) : 0,
-  };
+    ...(days != null ? { daysAgo: days } : {}),
+  } as ImportOrderRow;
 }
 
 function fromCells(cells: string[]): ImportOrderRow[] {
@@ -120,6 +143,7 @@ function fromCells(cells: string[]): ImportOrderRow[] {
       else if (TRANSPORT_RE.test(c) && !cur.transport) cur.transport = titleCase(c);
       else if (weight && cur.weight === null) cur.weight = Number(weight[1].replace(',', '.'));
       else if (sum && !cur.amount) cur.amount = Number(digits(sum[1]));
+      else if (cur.amount && daysIn(c) != null && (cur as any).daysAgo == null) (cur as any).daysAgo = daysIn(c);
       else if (/^\d{1,4}$/.test(c) && cur.places === null && !cur.amount) cur.places = Number(c);
     }
     prev = c;
@@ -137,8 +161,16 @@ export function orderKey(clientCode: string, orderNo: string | null | undefined)
 
 // The admin panel shows a client with no name by their phone ("+998935860044"): that is the phone, not a name.
 const PHONE_RE = /^\+?\d[\d\s()-]{8,}$/;
-function tidy(list: ImportOrderRow[]): ImportOrderRow[] {
-  return list.map((r) => (PHONE_RE.test(r.clientName.trim()) ? { ...r, phone: r.phone || r.clientName.replace(/[^\d+]/g, ''), clientName: '' } : r));
+function tidy(list: ImportOrderRow[], today = todayTashkent()): ImportOrderRow[] {
+  return list.map((row) => {
+    const { daysAgo, ...r } = row as ImportOrderRow & { daysAgo?: number };
+    const dated = daysAgo != null && daysAgo < 3650 ? { ...r, receivedAt: daysAgoDate(daysAgo, today) } : r;
+    return PHONE_RE.test(dated.clientName.trim()) ? { ...dated, phone: dated.phone || dated.clientName.replace(/[^\d+]/g, ''), clientName: '' } : dated;
+  });
+}
+/** Today in Tashkent (UTC+5), as the kassa counts days. */
+function todayTashkent() {
+  return new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10);
 }
 
 export function parseOrderText(text: string): ImportOrderRow[] {
