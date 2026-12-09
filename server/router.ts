@@ -738,11 +738,19 @@ route('POST', '/orders/import', 'orders.manage', async (ctx) => {
   const parsed = list.map((r: any, i: number) => {
     // A list from the admin panel says "SSS-106457"; the kassa keeps that client as "106457".
     const code = String(r?.clientCode ?? '').toUpperCase().replace(/\s+/g, '');
-    const read = readOrder({ ...r, clientCode: /^[A-Z]{1,6}-?\d{3,}$/.test(code) ? clientCodeOf(code) : code, receivedAt: date }, date);
-    return { row: i + 1, ...read, order: { ...read.order, prepaid: r?.paid === true } };
+    // A row from the admin panel carries its own day ("3 kun" there = received 3 days ago).
+    const own = typeof r?.receivedAt === 'string' && DATE_RE.test(r.receivedAt) ? r.receivedAt : '';
+    const read = readOrder({ ...r, clientCode: /^[A-Z]{1,6}-?\d{3,}$/.test(code) ? clientCodeOf(code) : code, receivedAt: own || date }, date);
+    return { row: i + 1, ...read, order: { ...read.order, prepaid: r?.paid === true }, dated: Boolean(own) };
   });
+  // Taken by the bookmark from the admin panel: its paid tabs are paid on the site (money comes at hand-over),
+  // its "Toʻlov kutilmoqda" tab is not paid, so a laylak.top mark on those orders is taken off.
+  const site = b.site === true;
+  const sitePaidTab = site && b.tab === 'paid';
+  const siteUnpaidTab = site && b.tab === 'unpaid';
+  const markName = site ? LAYLAK_NAME : ctx.user!.full_name;
   // Marking orders paid without money coming in is an admin's call, like cancelling a payment.
-  if (parsed.some((p: any) => p.order.prepaid) && !ctx.user!.permissions.includes('payments.void')) {
+  if ((sitePaidTab || parsed.some((p: any) => p.order.prepaid)) && !ctx.user!.permissions.includes('payments.void')) {
     throw new HttpError(403, 'Buyurtmani “toʻlangan” deb belgilashga ruxsatingiz yoʻq');
   }
   const invalid = parsed.filter((p: any) => Object.keys(p.errors).length)
@@ -754,12 +762,19 @@ route('POST', '/orders/import', 'orders.manage', async (ctx) => {
     // Two people loading the same list at once must not both add it.
     if (!b.dryRun) await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['orders:import']);
     const found = (await db.query(
-      `SELECT o.id, ${ORDER_KEY_SQL} AS k, ${UNPAID_SQL} AS unpaid FROM ${ORDER_FROM}
+      `SELECT o.id, ${ORDER_KEY_SQL} AS k, ${UNPAID_SQL} AS unpaid, to_char(o.received_at, 'YYYY-MM-DD') AS received_at,
+              o.prepaid_by_name, (p.id IS NOT NULL AND p.voided_at IS NULL) AS paid_here FROM ${ORDER_FROM}
         WHERE o.deleted_at IS NULL AND ${ORDER_KEY_SQL} = ANY($1)`, [keys],
     )).rows;
+    // Orders the kassa has with another day than the panel shows: their day is put right.
+    const dayOf = new Map<string, string>();
+    parsed.forEach((p: any) => { if (p.dated && !Object.keys(p.errors).length) dayOf.set(orderKey(p.order.clientCode, p.order.orderNo), p.order.receivedAt); });
+    const toRedate = found.filter((r: any) => dayOf.has(r.k) && dayOf.get(r.k) !== r.received_at).map((r: any) => ({ id: r.id, day: dayOf.get(r.k)! }));
+    const toUnmark: string[] = siteUnpaidTab ? found.filter((r: any) => r.prepaid_by_name === LAYLAK_NAME && !r.paid_here).map((r: any) => r.id) : [];
     const existing = new Set(found.map((r: any) => r.k));
     // Loaded again with "toʻlangan" ticked: an order already in the kassa and still owed is marked paid.
-    const prepaidKeys = new Set(good.filter((o) => o.prepaid).map((o) => orderKey(o.clientCode, o.orderNo)).filter(Boolean));
+    const prepaidKeys = new Set(good.filter((o) => o.prepaid || sitePaidTab).map((o) => orderKey(o.clientCode, o.orderNo)).filter(Boolean));
+    if (sitePaidTab) good.forEach((o) => { o.prepaid = true; });
     const toMark: string[] = found.filter((r: any) => r.unpaid && prepaidKeys.has(r.k)).map((r: any) => r.id);
     const seen = new Set<string>();
     const fresh = good.filter((o) => {
@@ -771,16 +786,30 @@ route('POST', '/orders/import', 'orders.manage', async (ctx) => {
     });
     const summary = {
       adding: fresh.length, total: fresh.reduce((s, o) => s + o.amount, 0), skipped: good.length - fresh.length, invalid,
-      prepaid: fresh.filter((o) => o.prepaid).length, marking: toMark.length,
+      prepaid: fresh.filter((o) => o.prepaid).length, marking: toMark.length, redate: toRedate.length, unmark: toUnmark.length,
     };
     // The window works out its totals itself as rows are ticked, from which orders the kassa already has.
     if (b.dryRun) return { dryRun: true, ...summary, existing: found.map((r: any) => ({ key: r.k, unpaid: Boolean(r.unpaid) })) };
     const ids = await insertOrders(db, ctx.user!, fresh, ctx.branch());
     if (toMark.length) {
-      await db.query(`UPDATE orders SET prepaid_at = NOW(), prepaid_by_name = $2, updated_at = NOW() WHERE id = ANY($1) AND prepaid_at IS NULL`, [toMark, ctx.user!.full_name]);
+      await db.query(`UPDATE orders SET prepaid_at = NOW(), prepaid_by_name = $2, updated_at = NOW() WHERE id = ANY($1) AND prepaid_at IS NULL`, [toMark, markName]);
+    }
+    if (site && ids.length) await db.query(`UPDATE orders SET prepaid_by_name = $2 WHERE id = ANY($1) AND prepaid_at IS NOT NULL`, [ids, LAYLAK_NAME]);
+    if (toRedate.length) {
+      await db.query(
+        `UPDATE orders o SET received_at = t.day::date, updated_at = NOW() FROM unnest($1::uuid[], $2::text[]) AS t(id, day) WHERE o.id = t.id`,
+        [toRedate.map((r) => r.id), toRedate.map((r) => r.day)],
+      );
+    }
+    if (toUnmark.length) await db.query(`UPDATE orders SET prepaid_at = NULL, prepaid_by_name = NULL, updated_at = NOW() WHERE id = ANY($1)`, [toUnmark]);
+    // Already handed over and now known paid on the site: its money reaches the kassa (see paySiteOrdersOnIssue).
+    if (site && toMark.length) {
+      const given = (await db.query(`SELECT id FROM orders WHERE id = ANY($1::uuid[]) AND issued_at IS NOT NULL`, [toMark])).rows.map((r: any) => r.id);
+      if (given.length) await paySiteOrdersOnIssue(db, ctx.user, given);
     }
     await audit(db, ctx.user, 'order_import', 'order', null, {
       count: ids.length, total: summary.total, skipped: summary.skipped, prepaid: summary.prepaid, marked: toMark.length,
+      redated: toRedate.length, unmarked: toUnmark.length, site,
     });
     const orders = ids.length ? (await db.query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE o.id = ANY($1) ORDER BY o.scan_code`, [ids])).rows : [];
     return { dryRun: false, ...summary, orders };

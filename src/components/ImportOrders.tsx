@@ -6,14 +6,14 @@ import { useAuth } from '../lib/auth';
 import { can } from '../lib/perms';
 import { useLive } from '../lib/live';
 import { money, todayTashkent } from '../lib/format';
-import { orderKey, parseOrderSheet, parseOrderText, type ImportOrderRow } from '../lib/orderImport';
+import { orderKey, panelTab, parseOrderSheet, parseOrderText, type ImportOrderRow } from '../lib/orderImport';
 import { printStickers } from '../lib/print';
 import { StickerFormatPicker, useStickerFormat } from './StickerFormatPicker';
 import type { Order } from '../lib/types';
 import { Alert, Button, Field, Input, Modal, Textarea, cx, td, th, useToast } from './ui';
 import { DatePicker } from './Pickers';
 
-interface Check { adding: number; total: number; skipped: number; prepaid: number; marking: number; invalid: Array<{ row: number; code: string; error: string }> }
+interface Check { adding: number; total: number; skipped: number; prepaid: number; marking: number; redate?: number; unmark?: number; invalid: Array<{ row: number; code: string; error: string }> }
 interface Known { invalid: Map<number, string>; existing: Map<string, boolean> }
 type Row = ImportOrderRow & { on: boolean };
 
@@ -25,6 +25,7 @@ async function inBatches<T extends Check>(rows: ImportOrderRow[], body: Record<s
     const res = await api<T>('/orders/import', { method: 'POST', body: { ...body, rows: rows.slice(at, at + BATCH) } });
     sum.adding += res.adding; sum.total += res.total; sum.skipped += res.skipped;
     sum.prepaid += res.prepaid || 0; sum.marking += res.marking || 0;
+    sum.redate = (sum.redate || 0) + (res.redate || 0); sum.unmark = (sum.unmark || 0) + (res.unmark || 0);
     sum.invalid.push(...res.invalid.map((i) => ({ ...i, row: i.row + at })));
     each?.(res);
   }
@@ -67,7 +68,7 @@ const ImportRow = memo(function ImportRow({ r, i, state, canMarkPaid, onToggle, 
       <td className={td}><div className="font-medium num">{r.clientCode || '—'}</div><div className="max-w-44 truncate text-xs text-ink-3">{r.clientName}</div>
         {r.orderNo && <div className="text-xs text-ink-3 num sm:hidden">№{r.orderNo}</div>}</td>
       <td className={`${td} hidden sm:table-cell`}><div className="num">{r.orderNo ? `№${r.orderNo}` : '—'}</div>
-        <div className="text-xs text-ink-3">{[r.transport, r.places ? `${r.places} ta` : '', r.weight != null ? `${r.weight} kg` : ''].filter(Boolean).join(' · ')}</div></td>
+        <div className="text-xs text-ink-3">{[r.transport, r.places ? `${r.places} ta` : '', r.weight != null ? `${r.weight} kg` : '', r.receivedAt ? `kelgan ${r.receivedAt.slice(8, 10)}.${r.receivedAt.slice(5, 7)}` : ''].filter(Boolean).join(' · ')}</div></td>
       <td className={`${td} text-right`}>
         <div className="font-medium num">{r.amount ? money(r.amount) : '—'}</div>
         {state !== 'new' && <div className={cx('text-xs', state === 'bad' ? 'text-danger' : 'text-ink-3')}>{state === 'bad' ? 'Xato' : 'Kassada bor'}</div>}
@@ -92,13 +93,22 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [find, setFind] = useState('');
+  // The admin panel tab the bookmark list came from: "paid" (Tekshiruvda, Omborda) or "unpaid".
+  const [tab, setTab] = useState<'paid' | 'unpaid' | ''>('');
+  // How many orders the kassa already has would get their day or their paid mark put right.
+  const [fixes, setFixes] = useState<{ redate: number; unmark: number }>({ redate: 0, unmark: 0 });
   const [limit, setLimit] = useState(PAGE);
   const [format, setFormat] = useStickerFormat();
   const bookmark = useRef<HTMLAnchorElement>(null);
 
   // A list brought by the browser bookmark from the admin panel.
   useEffect(() => {
-    if (open && text) { reset(); load(parseOrderText(text)); }
+    if (open && text) {
+      reset();
+      const from = panelTab(text);
+      setTab(from.tab);
+      load(parseOrderText(from.text), from.tab === 'paid' && canMarkPaid);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, text]);
   // React refuses javascript: links in JSX, so the bookmark's address is set directly.
@@ -106,13 +116,14 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
 
   function reset() {
     setRows(null); setKnown(null); setDone(null); setMarked(null); setError(null); setFind(''); setLimit(PAGE);
+    setTab(''); setFixes({ redate: 0, unmark: 0 });
   }
 
-  function load(all: ImportOrderRow[]) {
+  function load(all: ImportOrderRow[], paid = false) {
     const list = unique(all);
     setError(null); setKnown(null);
     if (!list.length) { setRows(null); setError('Roʻyxatda buyurtma topilmadi. Admin paneldagi jadvalni belgilab nusxa oling yoki Excel faylni tanlang.'); return; }
-    setRows(list.map((r) => ({ ...r, paid: false, on: true })));
+    setRows(list.map((r) => ({ ...r, paid, on: true })));
   }
 
   // The server is asked once per list (and date): which rows have mistakes, which orders the kassa already has.
@@ -124,9 +135,13 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
     setChecking(true);
     const plain = rows.map(({ on, paid, ...r }) => r);
     const existing = new Map<string, boolean>();
-    inBatches<Check & { existing: Array<{ key: string; unpaid: boolean }> }>(plain, { receivedAt: date, dryRun: true },
+    inBatches<Check & { existing: Array<{ key: string; unpaid: boolean }> }>(plain, { receivedAt: date, dryRun: true, ...siteBody() },
       (res) => res.existing?.forEach((e) => existing.set(e.key, e.unpaid)))
-      .then((res) => { if (live) { setKnown({ invalid: new Map(res.invalid.map((i) => [i.row - 1, i.error])), existing }); setError(null); } })
+      .then((res) => {
+        if (!live) return;
+        setKnown({ invalid: new Map(res.invalid.map((i) => [i.row - 1, i.error])), existing }); setError(null);
+        setFixes({ redate: res.redate || 0, unmark: res.unmark || 0 });
+      })
       .catch((e) => { if (live) setError((e as Error).message); })
       .finally(() => { if (live) setChecking(false); });
     return () => { live = false; };
@@ -175,6 +190,12 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
     }
   }
 
+  // A bookmark list tells the server its tab; a paid tab needs the right to mark orders paid.
+  function siteBody() {
+    if (!tab) return {};
+    return { site: true, tab: tab === 'paid' && !canMarkPaid ? '' : tab };
+  }
+
   async function save() {
     if (!selected.length) return;
     setBusy(true);
@@ -182,11 +203,12 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
     try {
       const added: Order[] = [];
       const send = selected.map(({ on, ...r }) => r);
-      const res = await inBatches<Check & { orders: Order[] }>(send, { receivedAt: date }, (r) => added.push(...r.orders));
+      const res = await inBatches<Check & { orders: Order[] }>(send, { receivedAt: date, ...siteBody() }, (r) => added.push(...r.orders));
       setDone(added);
       setMarked(res.marking);
       bump();
-      toast({ tone: 'success', title: `${added.length} ta buyurtma qoʻshildi`, description: [money(res.total), res.marking ? `${res.marking} tasi toʻlangan deb belgilandi` : ''].filter(Boolean).join(' · ') });
+      toast({ tone: 'success', title: `${added.length} ta buyurtma qoʻshildi`, description: [money(res.total), res.marking ? `${res.marking} tasi toʻlangan deb belgilandi` : '',
+        res.redate ? `${res.redate} tasining kelgan sanasi tuzatildi` : '', res.unmark ? `${res.unmark} tasidan “toʻlangan” olib tashlandi` : ''].filter(Boolean).join(' · ') });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -195,7 +217,7 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
   }
 
   const close = () => { reset(); onClose(); };
-  const changes = check ? check.adding + check.marking : 0;
+  const changes = check ? check.adding + check.marking + fixes.redate + fixes.unmark : 0;
 
   return (
     <Modal open={open} onClose={close} size="xl" title="Roʻyxatdan yuklash"
@@ -210,7 +232,7 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
         <>
           <Button onClick={close}>Bekor qilish</Button>
           <Button variant="primary" loading={busy || checking} disabled={!check || !changes} onClick={() => void save()}>
-            {check?.adding ? `${check.adding} ta buyurtmani qoʻshish` : check?.marking ? `${check.marking} tasini toʻlangan deb belgilash` : 'Qoʻshish'}
+            {check?.adding ? `${check.adding} ta buyurtmani qoʻshish` : check?.marking ? `${check.marking} tasini toʻlangan deb belgilash` : changes ? 'Kassadagilarni tuzatish' : 'Qoʻshish'}
           </Button>
         </>
       )}>
@@ -254,9 +276,20 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
               <div className="rounded-lg border border-line p-3"><div className="text-ink-3">Qoʻshiladi</div><div className="text-lg font-semibold num">{check.adding} ta</div>
                 <div className="text-xs text-ink-3 num">{money(check.total)}{check.prepaid ? ` · ${check.prepaid} tasi toʻlangan` : ''}</div></div>
               <div className="rounded-lg border border-line p-3"><div className="text-ink-3">Kassada bor</div><div className="text-lg font-semibold num">{check.skipped} ta</div>
-                <div className="text-xs text-ink-3">{check.marking ? `${check.marking} tasi toʻlangan deb belgilanadi` : 'qayta qoʻshilmaydi'}</div></div>
+                <div className="text-xs text-ink-3">{[check.marking ? `${check.marking} tasi toʻlangan deb belgilanadi` : '', fixes.redate ? `${fixes.redate} tasining sanasi tuzatiladi` : '',
+                  fixes.unmark ? `${fixes.unmark} tasidan “toʻlangan” olinadi` : ''].filter(Boolean).join(' · ') || 'qayta qoʻshilmaydi'}</div></div>
               <div className="rounded-lg border border-line p-3"><div className="text-ink-3">Xato</div><div className="text-lg font-semibold num">{check.invalid.length} ta</div><div className="text-xs text-ink-3">oʻtkazib yuboriladi</div></div>
             </div>
+          )}
+          {tab && rows && (
+            <Alert tone="success">
+              {tab === 'paid'
+                ? canMarkPaid
+                  ? 'Admin panelning “Tekshiruvda / Omborda” boʻlimidan: hammasi saytda toʻlangan. Kassaga pul tovar berilganda tushadi.'
+                  : 'Admin panelning toʻlangan boʻlimidan, lekin sizda “toʻlangan” deb belgilash huquqi yoʻq: buyurtmalar toʻlanmagan boʻlib qoʻshiladi.'
+                : 'Admin panelning “Toʻlov kutilmoqda” boʻlimidan: toʻlanmagan. Kassada laylak.top “toʻlangan” deb qoʻygan boʻlsa, belgi olib tashlanadi.'}
+              {' '}Kelgan sana paneldagi “N kun” boʻyicha har bir buyurtmaga alohida qoʻyiladi.
+            </Alert>
           )}
           {check && check.invalid.length > 0 && (
             <Alert tone="warn">{check.invalid.slice(0, 5).map((i) => `${i.row}-qator ${i.code || ''}: ${i.error}`).join('; ')}</Alert>

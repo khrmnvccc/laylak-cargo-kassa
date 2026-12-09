@@ -2312,3 +2312,36 @@ test('an order is corrected in Buyurtmalar; a paid one keeps its sum and client'
   const many = await owner.call('GET', '/orders', undefined, { limit: '400' });
   assert.equal(many.status, 200);
 });
+
+test('bookmark from the admin panel: "N kun" gives each order its day, the tab says paid or not, kassa orders are put right', async () => {
+  const { parseOrderText, panelTab, daysAgoDate } = await import('../src/lib/orderImport.js');
+  assert.equal(daysAgoDate(3, '2026-12-09'), '2026-12-06');
+  assert.equal(daysAgoDate(10, '2026-03-05'), '2026-02-23');
+  const raw = '#laylak-tab=paid\nAlbus\nTTT-593711\nBuyurtma № 593711\nAvia\n2\n0.3 kg\n35 400 soʻm\n3 kun\nUmirova Zebo TTT-593712 Buyurtma № 593712 Avia 4 2.1 kg 90 000 soʻm 0 kun Naqd';
+  const from = panelTab(raw);
+  assert.equal(from.tab, 'paid');
+  const rows = parseOrderText(from.text);
+  const today = new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10);
+  assert.deepEqual(rows.map((r) => [r.clientCode, r.orderNo, r.amount, r.receivedAt]),
+    [['TTT-593711', '593711', 35400, daysAgoDate(3, today)], ['TTT-593712', '593712', 90000, today]]);
+  assert.equal(panelTab('TTT-1').tab, '');
+
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = 1;
+  // One of them is in the kassa already, with today's date and unpaid.
+  await owner.call('POST', '/orders', { clientCode: '593711', orderNo: '593711', amount: 35400 });
+  const dry = await owner.call('POST', '/orders/import', { rows, site: true, tab: 'paid', dryRun: true });
+  assert.deepEqual([dry.body.adding, dry.body.marking, dry.body.redate, dry.body.prepaid], [1, 1, 1, 1], JSON.stringify(dry.body));
+  const done = await owner.call('POST', '/orders/import', { rows, site: true, tab: 'paid' });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const list = (await owner.call('GET', '/orders', undefined, { q: '59371' })).body.items;
+  const by = (no: string) => list.find((o: any) => o.order_no === no);
+  assert.equal(by('593711').received_at, daysAgoDate(3, today));
+  assert.ok(by('593711').prepaid_at && by('593711').prepaid_by_name === 'laylak.top', 'site-paid: money comes at hand-over');
+  assert.equal(by('593712').prepaid_by_name, 'laylak.top');
+  // Later the panel shows it under "Toʻlov kutilmoqda": the laylak.top mark comes off.
+  const back = await owner.call('POST', '/orders/import', { rows: [rows[0]], site: true, tab: 'unpaid' });
+  assert.equal(back.body.unmark, 1);
+  assert.equal((await owner.call('GET', '/orders', undefined, { q: '593711' })).body.items[0].prepaid_at, null);
+});
