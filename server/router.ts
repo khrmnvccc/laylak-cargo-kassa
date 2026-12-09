@@ -3680,7 +3680,7 @@ async function laylakDue(force = false): Promise<LaylakStatus | null> {
     const got = await fetchSiteOrders();
     const r = await applyPaidOrders(got.orders);
     status = { at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped };
-    if (got.seen && !got.read) status = { ...status, ok: false, error: 'Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi' };
+    if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
     if (r.items.length) background(laylakNotify(r.items));
   } catch (error) {
     status = { at: new Date().toISOString(), ok: false, source: 'site', error: String((error as Error).message || error).slice(0, 300), seen: 0, paid: 0, marked: 0, added: 0, skipped: 0 };

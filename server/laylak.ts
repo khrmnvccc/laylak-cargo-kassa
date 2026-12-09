@@ -42,7 +42,8 @@ function pick(f: Map<string, unknown>, test: (key: string, value: unknown) => bo
 const num = (v: unknown) => {
   if (typeof v === 'number') return v;
   if (typeof v !== 'string') return NaN;
-  const s = v.replace(/\s|so['ʻ’`]?m|сум|uzs/gi, '').replace(',', '.');
+  // React Server Components write big numbers as "$n123".
+  const s = v.replace(/^\$n/, '').replace(/\s|so['ʻ’`]?m|сум|uzs/gi, '').replace(',', '.');
   return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 };
 
@@ -113,20 +114,50 @@ export function findList(body: unknown): unknown[] {
 }
 
 /** The paid orders in a list; an order that does not say whether it is paid counts as paid only when assumePaid. */
-export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidOrder[]; seen: number; read: number } {
+export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidOrder[]; seen: number; read: number; hint?: string } {
   const list = findList(body);
   const orders: PaidOrder[] = [];
+  const done = new Set<string>();
   let read = 0;
-  for (const raw of list) {
-    const o = readSiteOrder(raw);
-    if (!o) continue;
-    read += 1;
-    if (o.paid === true || (o.paid === null && assumePaid)) {
-      const { paid: _paid, ...rest } = o;
-      orders.push(rest);
+  let hint: string | undefined;
+  // Every object anywhere in the answer is tried: a page's data keeps its orders wherever its components put them.
+  const walk = (v: unknown, depth: number) => {
+    if (!v || typeof v !== 'object' || depth > 14) return;
+    if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+    const o = readSiteOrder(v);
+    if (o && !done.has(o.orderNo)) {
+      done.add(o.orderNo);
+      read += 1;
+      if (o.paid === true || (o.paid === null && assumePaid)) {
+        const { paid: _paid, ...rest } = o;
+        orders.push(rest);
+      }
+    } else if (!o && !hint && Object.values(v).some((x) => /^\d{6}$/.test(String(x ?? '')))) {
+      // Field names only (no values) of something that looks like an order, to see why it was not read.
+      hint = Object.keys(v).slice(0, 25).join(',');
     }
+    for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  walk(body, 0);
+  return { orders, seen: Math.max(list.length, read), read, hint };
+}
+
+/** From a page's plain text: "TTT-102361 … Buyurtma № 174032 … 35 400 soʻm", for a list drawn without a table. */
+export function textRows(html: string): Array<Record<string, unknown>> {
+  const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' | ')
+    .replace(/&nbsp;/g, ' ').replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_m, d) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+  const out: Array<Record<string, unknown>> = [];
+  const re = /([A-Z]{1,6}-\d{3,})[\s|]*(?:Buyurtma\s*)?№\s*(\d{6})([\s\S]{0,240}?)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{4,})\s*so['ʻ’`]?m/gi;
+  for (const m of text.matchAll(re)) {
+    const between = m[3];
+    const weight = between.match(/(\d+(?:[.,]\d+)?)\s*kg\b/i)?.[1];
+    out.push({
+      orderNo: m[2], clientCode: m[1], amount: Number(m[4].replace(/\D/g, '')),
+      transport: /avia/i.test(between) ? 'Avia' : /avto/i.test(between) ? 'Avto' : '', weight: weight ? weight.replace(',', '.') : undefined,
+    });
   }
-  return { orders, seen: list.length, read };
+  return out;
 }
 
 /** With only the login and password set: the admin panel's Tekshiruvda and Omborda tabs, where every order is paid. */
@@ -170,9 +201,10 @@ async function getData(url: string, init: RequestInit) {
   if (!res.ok) throw new Error(`laylak.top ${res.status}: ${text.slice(0, 200)}`);
   try { return JSON.parse(text); } catch { /* a page, not JSON */ }
   const data = nextData(text);
-  const rows = tableRows(text);
+  const table = tableRows(text);
+  const rows = table.length ? table : textRows(text);
   if (!data.length && !rows.length && !/<html/i.test(text)) throw new Error('laylak.top maʼlumot qaytarmadi (manzil notoʻgʻri boʻlishi mumkin)');
-  return { next: null, data, rows };
+  return { next: null, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length };
 }
 
 /** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
@@ -236,7 +268,7 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
-export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number }> {
+export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number; hint?: string }> {
   const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
   if (!urls.length) throw new Error('laylak.top manzili sozlanmagan');
   const assumePaid = panelOnly() || process.env.LAYLAK_PAID_TABS === '1';
@@ -246,7 +278,7 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: nu
   if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
   const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
   if (cookie) headers.cookie = cookie;
-  const all = { orders: [] as PaidOrder[], seen: 0, read: 0 };
+  const all = { orders: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined };
   for (const url of urls) {
     let next: string | null = url;
     for (let page = 0; next && page < 20; page += 1) {
@@ -255,6 +287,7 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: nu
       // The page's data did not hold readable orders: take its table instead.
       if (!got.read && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, assumePaid);
       all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
+      all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta` : undefined);
       const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
       next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
     }
