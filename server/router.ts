@@ -1049,15 +1049,17 @@ route('POST', '/orders/delete-all', 'owner', async (ctx) => {
     return { dryRun: true, deleting: r.n, amount: Number(r.amount), kept: r.kept, linked: r.linked };
   }
   if (String(ctx.body?.confirm || '').trim().toUpperCase() !== 'OCHIRISH') throw new HttpError(400, 'Tasdiqlash uchun OCHIRISH deb yozing');
-  const r = await transaction(async (db) => {
+  const rows = await transaction(async (db) => {
     const rows = (await db.query(
-      `WITH d AS (UPDATE orders o SET deleted_at = NOW(), updated_at = NOW() WHERE ${where} AND NOT ${keep} RETURNING o.amount)
-       SELECT COUNT(*)::int AS n, COALESCE(SUM(amount), 0)::bigint AS amount FROM d`, [ctx.view],
-    )).rows[0];
-    await audit(db, ctx.user, 'order_delete_all', 'order', null, { count: rows.n, amount: Number(rows.amount), withPaid: ctx.body?.withPaid === true });
+      `UPDATE orders o SET deleted_at = NOW(), updated_at = NOW() WHERE ${where} AND NOT ${keep} RETURNING o.scan_code, o.client_code, o.amount`, [ctx.view],
+    )).rows as { scan_code: string; client_code: string; amount: string }[];
+    const amount = rows.reduce((n, o) => n + Number(o.amount), 0);
+    await audit(db, ctx.user, 'order_delete_all', 'order', null, { count: rows.length, amount, withPaid: ctx.body?.withPaid === true });
     return rows;
   });
-  return { deleted: r.n, amount: Number(r.amount) };
+  // One Telegram message for the lot, like a ticked delete (the first 10 listed, then "yana N ta").
+  if (rows.length) background(orderDeleteText(rows, ctx.user!.full_name).then((text) => notify(text, 'orderDelete')));
+  return { deleted: rows.length, amount: rows.reduce((n, o) => n + Number(o.amount), 0) };
 });
 
 // Several ticked orders taken off the list at once. Ones with a live payment stay: cancel the payment first.
