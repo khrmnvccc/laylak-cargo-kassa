@@ -2382,3 +2382,30 @@ test('"Mijozga berish": a client ID shows that client\'s trips in the warehouse,
   assert.equal(after.body.issued.n, 2);
   assert.equal((await owner.call('GET', '/orders/client/ab')).status, 400);
 });
+
+test('the owner takes every order off at once, kassa-paid ones stay, and the same list loads again', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = 1;
+  const rows = [{ clientCode: 'SSS-109901', orderNo: '990101', transport: 'Avia', amount: 5000 }, { clientCode: '109902', orderNo: '990102', transport: 'Avto', amount: 7000 }];
+  assert.equal((await owner.call('POST', '/orders/import', { rows })).status, 200);
+  owner.branch = 0;
+  const dry = await owner.call('POST', '/orders/delete-all', { dryRun: true });
+  assert.equal(dry.status, 200, JSON.stringify(dry.body));
+  assert.ok(dry.body.deleting >= 2);
+  assert.equal((await owner.call('POST', '/orders/delete-all', { confirm: 'yoq' })).status, 400);
+  const paidBefore = (await owner.call('GET', '/orders', undefined, { pay: 'paid' })).body.items.filter((o: any) => o.payment_id).length;
+  const res = await owner.call('POST', '/orders/delete-all', { confirm: 'ochirish' });
+  assert.equal(res.body.deleted, dry.body.deleting);
+  const left = (await owner.call('GET', '/orders')).body.items;
+  assert.equal(left.length, dry.body.kept);
+  assert.ok(left.every((o: any) => o.payment_id), 'only orders paid in the kassa stay');
+  assert.equal(left.length, paidBefore);
+  owner.branch = 1;
+  const again = await owner.call('POST', '/orders/import', { rows });
+  assert.equal(again.body.adding, 2, 'deleted orders load again');
+  // Only the owner.
+  const worker = new Client();
+  await worker.call('POST', '/auth/login', { username: 'kassir1', password: 'password123' });
+  assert.notEqual((await worker.call('POST', '/orders/delete-all', { dryRun: true })).status, 200);
+});
