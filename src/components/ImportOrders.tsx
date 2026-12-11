@@ -94,7 +94,7 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
   const [checking, setChecking] = useState(false);
   const [find, setFind] = useState('');
   // The admin panel tab the bookmark list came from: "paid" (Tekshiruvda, Omborda) or "unpaid".
-  const [tab, setTab] = useState<'paid' | 'unpaid' | ''>('');
+  const [tab, setTab] = useState<'paid' | 'unpaid' | 'stale' | ''>('');
   // How many orders the kassa already has would get their day or their paid mark put right.
   const [fixes, setFixes] = useState<{ redate: number; unmark: number }>({ redate: 0, unmark: 0 });
   const [limit, setLimit] = useState(PAGE);
@@ -123,7 +123,7 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
     const list = unique(all);
     setError(null); setKnown(null);
     if (!list.length) { setRows(null); setError('Roʻyxatda buyurtma topilmadi. Admin paneldagi jadvalni belgilab nusxa oling yoki Excel faylni tanlang.'); return; }
-    setRows(list.map((r) => ({ ...r, paid, on: true })));
+    setRows(list.map((r) => ({ ...r, paid: paid || (Boolean(r.paid) && canMarkPaid), on: true })));
   }
 
   // The server is asked once per list (and date): which rows have mistakes, which orders the kassa already has.
@@ -193,7 +193,7 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
   // A bookmark list tells the server its tab; a paid tab needs the right to mark orders paid.
   function siteBody() {
     if (!tab) return {};
-    return { site: true, tab: tab === 'paid' && !canMarkPaid ? '' : tab };
+    return { site: true, tab: (tab === 'paid' && !canMarkPaid) || tab === 'stale' ? '' : tab };
   }
 
   async function save() {
@@ -287,7 +287,9 @@ export function ImportOrders({ open, onClose, text }: { open: boolean; onClose: 
                 ? canMarkPaid
                   ? 'Admin panelning “Tekshiruvda / Omborda” boʻlimidan: hammasi saytda toʻlangan. Kassaga pul tovar berilganda tushadi.'
                   : 'Admin panelning toʻlangan boʻlimidan, lekin sizda “toʻlangan” deb belgilash huquqi yoʻq: buyurtmalar toʻlanmagan boʻlib qoʻshiladi.'
-                : 'Admin panelning “Toʻlov kutilmoqda” boʻlimidan: toʻlanmagan. Kassada laylak.top “toʻlangan” deb qoʻygan boʻlsa, belgi olib tashlanadi.'}
+                : tab === 'stale'
+                  ? 'Admin panelning “Turib qolgan” boʻlimidan: panelda “Toʻlangan” deb turganlari toʻlangan boʻlib, qolganlari toʻlanmagan boʻlib qoʻshiladi.'
+                  : 'Admin panelning “Toʻlov kutilmoqda” boʻlimidan: toʻlanmagan. Kassada laylak.top “toʻlangan” deb qoʻygan boʻlsa, belgi olib tashlanadi.'}
               {' '}Kelgan sana paneldagi “N kun” boʻyicha har bir buyurtmaga alohida qoʻyiladi.
             </Alert>
           )}

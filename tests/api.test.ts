@@ -2409,3 +2409,11 @@ test('the owner takes every order off at once, kassa-paid ones stay, and the sam
   await worker.call('POST', '/auth/login', { username: 'kassir1', password: 'password123' });
   assert.notEqual((await worker.call('POST', '/orders/delete-all', { dryRun: true })).status, 200);
 });
+
+test('"Turib qolgan" rows from the bookmark: digits-only client, per-row paid mark', async () => {
+  const { parseOrderText, panelTab } = await import('../src/lib/orderImport.js');
+  const t = panelTab('#laylak-tab=stale\nBerdimurodova Umida TTT-101294 Buyurtma № 407564 Avto 1 32 800 so‘m 15 kun\nRaximova Gulzoda TTT-104701 Buyurtma № 667136 Avia 1 35 400 so‘m 17 kun [TOLANGAN]');
+  assert.equal(t.tab, 'stale');
+  const rows = parseOrderText(t.text);
+  assert.deepEqual(rows.map((r) => [r.clientCode, r.orderNo, r.amount, Boolean(r.paid)]), [['TTT-101294', '407564', 32800, false], ['TTT-104701', '667136', 35400, true]]);
+});
