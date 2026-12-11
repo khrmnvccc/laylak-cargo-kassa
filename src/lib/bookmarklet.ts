@@ -13,7 +13,27 @@ function grab(url: string, prefix: string) {
   // A row is the largest element that holds exactly one client code.
   const CODE = /[A-Z]{2,6}-\d{3,}/;
   const hasCode = (el: Element) => !/^(SCRIPT|STYLE|NOSCRIPT)$/.test(el.tagName) && CODE.test(el.textContent || '');
-  const pageRows = () => {
+  // The "Turib qolgan" page shows the client by digits only ("101294 · +998…"), so its rows are the table's
+  // own rows with a sum in them; each one is written as a line the kassa reads like the other tabs.
+  const tableRows = () => Array.from(document.querySelectorAll<HTMLElement>('tr'))
+    .filter((tr) => !tr.closest('#lk-grab') && tr.querySelectorAll('td').length >= 4 && /so.?m/i.test(text(tr)));
+  const lineOf = (tr: HTMLElement) => {
+    const cells = Array.from(tr.querySelectorAll('td')).map((td) => text(td).replace(/\s+/g, ' ').trim());
+    const head = Array.from(tr.closest('table')?.querySelectorAll('thead th, thead td') || []).map((th) => text(th).trim().toLowerCase());
+    const col = (re: RegExp, at: number) => { const i = head.findIndex((h) => re.test(h)); return cells[i >= 0 ? i : at] || ''; };
+    const no = col(/buyurtma/, 0).match(/\d{4,}/)?.[0] || '';
+    const who = Array.from(tr.querySelectorAll('td'))[Math.max(0, head.findIndex((h) => /mijoz/.test(h)))] || tr;
+    const whoLines = text(who).split('\n').map((l) => l.trim()).filter(Boolean);
+    const code = (whoLines.slice(1).join(' ').match(/(?:^|\s)([A-Z]{0,6}-?\d{5,7})(?=\s|·|$)/i)?.[1] || '').replace(/^[A-Z]*-?/i, '');
+    const name = whoLines[0] || '';
+    const usul = col(/usul/, 2).match(/avia|avto|standart/i)?.[0] || '';
+    const kun = col(/^kun/, 3).match(/\d+/)?.[0];
+    const pos = col(/^pos/, 4).match(/\d+/)?.[0] || '';
+    const sum = col(/summa/, 5);
+    const paid = /to.?langan/i.test(col(/buyurtma/, 0)) || /^to.?langan$/im.test(text(tr));
+    return code ? `${name} TTT-${code} Buyurtma № ${no} ${usul} ${pos} ${sum}${kun ? ` ${kun} kun` : ''}${paid ? ' [TOLANGAN]' : ''}` : text(tr);
+  };
+  const letterRows = () => {
     const found: HTMLElement[] = [];
     // Start from the innermost elements that show a code; a code may be split over several text pieces.
     for (const leaf of Array.from(document.body.querySelectorAll('*'))) {
@@ -24,10 +44,20 @@ function grab(url: string, prefix: string) {
     }
     return found;
   };
+  let byTable = false;
+  const pageRows = () => {
+    const found = letterRows();
+    if (found.length) return found;
+    const tr = tableRows();
+    byTable = tr.length > 0;
+    return tr;
+  };
+  const rowText = (row: HTMLElement) => (byTable && row.tagName === 'TR' ? lineOf(row) : text(row));
   const rows = pageRows();
   // Which tab of the panel the list comes from: Tekshiruvda and Omborda are paid, "Toʻlov kutilmoqda" is not.
   const tabName = new URLSearchParams(location.search).get('tab') || '';
-  const tab = /^(review|warehouse)$/i.test(tabName) ? 'paid' : !tabName && /\/orders\/?$/.test(location.pathname) ? 'unpaid' : '';
+  // "Turib qolgan" mixes paid and unpaid orders: each row says which ([TOLANGAN]), the tab marks nothing.
+  const tab = byTable ? 'stale' : /^(review|warehouse)$/i.test(tabName) ? 'paid' : !tabName && /\/orders\/?$/.test(location.pathname) ? 'unpaid' : '';
   prefix += `#laylak-tab=${tab}\n`;
   const shown = (el: Element) => {
     for (let e: Element | null = el; e; e = e.parentElement) {
@@ -97,8 +127,8 @@ function grab(url: string, prefix: string) {
   if (!ticked.length && told) { report(); return; }
   if (ticked.length && told && told !== ticked.length
     && !confirm(`Admin panelda ${told} ta belgilangan, zakladka ${ticked.length} tasini topdi. Shularni olaymi?`)) { report(); return; }
-  if (ticked.length) { window.open(url, prefix + ticked.map((r) => text(r.row)).join('\n')); return; }
-  if (!codes(page)) { alert('Bu sahifada buyurtmalar topilmadi'); return; }
+  if (ticked.length) { window.open(url, prefix + ticked.map((r) => rowText(r.row)).join('\n')); return; }
+  if (!codes(page) && !rows.length) { alert('Bu sahifada buyurtmalar topilmadi'); return; }
   if (!confirm('Hech qaysi buyurtma belgilanmagan. Hamma sahifalardagi buyurtmalarni olaymi? Sahifalarni oʻzim varaqlayman.')) return;
   // The kassa tab is opened now, while the click still counts, so the browser does not block it later.
   const kassa = window.open('about:blank');
@@ -108,7 +138,7 @@ function grab(url: string, prefix: string) {
   note.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:16px;padding:12px 16px;border-radius:12px;background:#00204f;color:#fff;font:600 14px/1.4 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.25)';
   document.body.appendChild(note);
   const taken = new Map<string, string>();
-  const sign = () => pageRows().map(text).join('\n');
+  const sign = () => pageRows().map(rowText).join('\n');
   const usable = (el: HTMLElement) => !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true'
     && !/disabled/i.test(String(el.className)) && shown(el);
   // The control that shows the next part of the list: an arrow or "next" button, the next page number, or "load more".
@@ -137,7 +167,7 @@ function grab(url: string, prefix: string) {
     kassa.location.href = url;
   };
   const step = (page: number) => {
-    for (const row of pageRows()) taken.set(text(row), text(row));
+    for (const row of pageRows()) taken.set(rowText(row), rowText(row));
     note.textContent = `Laylak kassa: ${page}-sahifa, ${taken.size} ta buyurtma olindi…`;
     const next = page < 400 ? nextControl() : undefined;
     if (!next) { finish(); return; }

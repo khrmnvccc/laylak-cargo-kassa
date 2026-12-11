@@ -33,9 +33,9 @@ const daysIn = (text: string): number | null => {
 };
 
 /** The admin panel tab the bookmark took the list from: "paid" (Tekshiruvda, Omborda), "unpaid" or "". */
-export function panelTab(text: string): { tab: 'paid' | 'unpaid' | ''; text: string } {
-  const m = text.match(/^#laylak-tab=(paid|unpaid|)\r?\n/);
-  return m ? { tab: m[1] as 'paid' | 'unpaid' | '', text: text.slice(m[0].length) } : { tab: '', text };
+export function panelTab(text: string): { tab: 'paid' | 'unpaid' | 'stale' | ''; text: string } {
+  const m = text.match(/^#laylak-tab=(paid|unpaid|stale|)\r?\n/);
+  return m ? { tab: m[1] as 'paid' | 'unpaid' | 'stale' | '', text: text.slice(m[0].length) } : { tab: '', text };
 }
 
 const CODE_RE = /^[A-Z]{1,6}-?\d{3,}$/i;
@@ -116,6 +116,8 @@ function fromLine(line: string, prev: string): ImportOrderRow | null {
     weight: weight ? Number(weight[1].replace(',', '.')) : null,
     amount: sum ? Number(digits(sum[1])) : 0,
     ...(days != null ? { daysAgo: days } : {}),
+    // "Turib qolgan" rows say themselves whether they are paid (the bookmark writes [TOLANGAN]).
+    ...(/\[TOLANGAN\]/.test(after) ? { paid: true } : {}),
   } as ImportOrderRow;
 }
 
