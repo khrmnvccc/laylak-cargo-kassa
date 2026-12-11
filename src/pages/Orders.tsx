@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { BadgeCheck, Copy, FileSpreadsheet, Loader2, PackageCheck, Pencil, X, Plus, Printer, ScanLine, Search, Trash2, UserCheck } from 'lucide-react';
 import { LaylakSync } from '../components/LaylakSync';
 import { ImportOrders } from '../components/ImportOrders';
+import { ClientOrders } from '../components/ClientOrders';
+import { navigate } from '../lib/router';
 import { bookmarkText, clearBookmarkText } from '../lib/bookmarklet';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -65,6 +67,9 @@ export default function Orders() {
   // Opened by the admin panel bookmark: the list comes with the tab.
   const [importText] = useState(bookmarkText);
   const [importing, setImporting] = useState(Boolean(importText));
+  // "Mijozga berish": one client's trips in the warehouse, by ID (#/orders?give=106457 opens it).
+  const [giving, setGiving] = useState(() => hashParams().has('give'));
+  const [giveCode] = useState(() => hashParams().get('give') || '');
   // Search once typing pauses, not on every key.
   const [debounced, setDebounced] = useState(q.trim());
   useEffect(() => {
@@ -241,12 +246,15 @@ export default function Orders() {
             <Button variant="primary" className="flex-1 sm:flex-none" icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>Yangi stiker</Button>
             <Button className="flex-1 sm:flex-none" icon={<FileSpreadsheet className="size-4" />} onClick={() => setImporting(true)}>Roʻyxatdan yuklash</Button>
           </div>
+          <Button className="w-full sm:w-auto" icon={<PackageCheck className="size-4" />} onClick={() => setGiving(true)}>Mijozga berish</Button>
           <form className="flex min-w-0 flex-1 gap-2 sm:flex-none" onSubmit={(e) => { e.preventDefault(); if (manual.trim()) { openSticker(manual.replace(/\D/g, '')); setManual(''); } }}>
             <Input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Stiker kodi" inputMode="numeric" className="h-9 min-w-0 flex-1 sm:w-36 sm:flex-none num" aria-label="Stiker kodi" />
             <Button type="submit" icon={<ScanLine className="size-4" />}>Ochish</Button>
           </form>
           </div>
         )} />
+      <ClientOrders open={giving} initialCode={giveCode} onClose={() => { setGiving(false); if (window.location.hash.includes('give=')) window.history.replaceState(null, '', '#/orders'); }}
+        onPay={can(user, 'payments.create') ? (client, nos) => navigate('kassa', { client, ...(nos.length ? { orders: nos.join(',') } : {}) }) : undefined} />
       <ImportOrders open={importing} text={importText} onClose={() => { setImporting(false); clearBookmarkText(); if (window.location.hash.includes('import=')) window.history.replaceState(null, '', '#/orders'); }} />
 
       <Modal open={creating || Boolean(editing)} onClose={closeForm} title={editing ? `Buyurtmani tahrirlash · ${editing.scan_code}` : 'Yangi stiker'}

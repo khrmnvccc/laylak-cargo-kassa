@@ -556,6 +556,37 @@ route('GET', '/orders/stats', 'orders.manage', async (ctx) => {
   return { stock: r.stock, unpaid: r.unpaid, unpaidAmount: Number(r.unpaid_amount), today: r.today };
 });
 
+// "Mijozga berish": one client's orders still in the warehouse, owed and paid, to hand over together.
+// "SSS-106457", "106457" and "sss 106457" are one client, as in the kassa (clientCodeOf). An order whose
+// number is written on a live kassa payment counts as paid even when the payment is not linked to it.
+route('GET', '/orders/client/:code', 'orders.manage', async (ctx) => {
+  const code = clientCodeOf(ctx.params.code);
+  if (!/\d{3,}/.test(code)) throw new HttpError(400, 'Mijoz ID raqamini kiriting');
+  const items = await query<Record<string, any>>(
+    `SELECT ${ORDER_COLUMNS}, np.paid_at AS noted_paid_at, np.created_by_name AS noted_paid_by
+       FROM ${ORDER_FROM}
+       LEFT JOIN LATERAL (
+         SELECT p2.paid_at, p2.created_by_name FROM payments p2
+          WHERE p2.voided_at IS NULL AND ${ORDER_NO_SQL} IS NOT NULL AND ${ORDER_NO_SQL} = ANY(p2.order_nos)
+          ORDER BY p2.paid_at DESC LIMIT 1
+       ) np ON ${UNPAID_SQL}
+      WHERE o.deleted_at IS NULL AND o.issued_at IS NULL AND ${inBranch('o.branch_id', 2)}
+        AND (upper(o.client_code) = $1 OR regexp_replace(upper(o.client_code), '^[A-Z]{1,6}[- ]?([0-9]{3,})$', '\\1') = $1)
+      ORDER BY o.received_at ASC, o.created_at ASC LIMIT 300`,
+    [code, ctx.view],
+  );
+  const client = (await query<{ code: string; full_name: string | null; phone: string | null }>(
+    `SELECT code, full_name, phone FROM clients WHERE code = $1`, [code])).at(0) || null;
+  // Orders already handed over lately, so the cashier sees what this client took before.
+  const issued = await query<{ n: number; last: string | null }>(
+    `SELECT COUNT(*)::int AS n, MAX(o.issued_at) AS last FROM orders o
+      WHERE o.deleted_at IS NULL AND o.issued_at IS NOT NULL AND ${inBranch('o.branch_id', 2)}
+        AND (upper(o.client_code) = $1 OR regexp_replace(upper(o.client_code), '^[A-Z]{1,6}[- ]?([0-9]{3,})$', '\\1') = $1)`,
+    [code, ctx.view],
+  );
+  return { code, client, items, issued: issued[0] };
+});
+
 // The order numbers typed in "Toʻlov kiritish": what each order costs and whether it is still owed. Orders come
 // from the admin panel bookmark; an order number is the admin panel's own, so it is looked up in every branch.
 // A number already written on a live payment counts as paid even when that payment is not linked to the order.
