@@ -2346,3 +2346,39 @@ test('bookmark from the admin panel: "N kun" gives each order its day, the tab s
   assert.equal(back.body.unmark, 1);
   assert.equal((await owner.call('GET', '/orders', undefined, { q: '593711' })).body.items[0].prepaid_at, null);
 });
+
+test('"Mijozga berish": a client ID shows that client\'s trips in the warehouse, owed and paid, and hands them over', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = 1;
+  const rows = [
+    { clientCode: 'SSS-108801', orderNo: '880101', transport: 'Avia', amount: 11000 },
+    { clientCode: '108801', orderNo: '880102', transport: 'Avto', amount: 22000 },
+    { clientCode: 'SSS-108801', orderNo: '880103', transport: 'Avto', amount: 33000 },
+    { clientCode: 'SSS-1088012', orderNo: '880104', transport: 'Avto', amount: 44000 },
+  ];
+  const imp = await owner.call('POST', '/orders/import', { rows });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  const ids = imp.body.orders.map((o: any) => o.id);
+  // One is marked paid in the admin panel, one is written on a kassa payment without being linked.
+  assert.equal((await owner.call('POST', `/orders/${ids[0]}/prepaid`, { prepaid: true })).status, 200);
+  const { query: q } = await import('../server/db.js');
+  await q(`INSERT INTO clients (code) VALUES ('108801') ON CONFLICT DO NOTHING`);
+  await q(`INSERT INTO payments (client_code, amount, method, paid_at, created_by_name, order_nos) VALUES ('108801', 22000, 'cash', NOW(), 'Admin', ARRAY['880102'])`);
+  const res = await owner.call('GET', '/orders/client/sss-108801');
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.code, '108801');
+  const got = res.body.items.map((o: any) => o.order_no).sort();
+  assert.deepEqual(got, ['880101', '880102', '880103'], 'another client with a longer ID is not mixed in');
+  const owed = res.body.items.filter((o: any) => !o.payment_id && !o.prepaid_at && !o.noted_paid_at).map((o: any) => o.order_no);
+  assert.ok(owed.includes('880103'));
+  assert.ok(!owed.includes('880101'));
+  assert.ok(!owed.includes('880102'), 'written on a kassa payment');
+  // Handing two over leaves one in the warehouse.
+  const pick = res.body.items.filter((o: any) => o.order_no !== '880103').map((o: any) => o.id);
+  assert.equal((await owner.call('POST', '/orders/issue', { ids: pick })).body.issued, 2);
+  const after = await owner.call('GET', '/orders/client/108801');
+  assert.deepEqual(after.body.items.map((o: any) => o.order_no), ['880103']);
+  assert.equal(after.body.issued.n, 2);
+  assert.equal((await owner.call('GET', '/orders/client/ab')).status, 400);
+});

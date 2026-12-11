@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Banknote, CheckCircle2, Coins, ChevronDown, FileSpreadsheet, ImagePlus, Printer, CreditCard, Loader2, Mail, Navigation, ReceiptText, Save, UserCheck, UserPlus, X } from 'lucide-react';
+import { Banknote, Boxes, CheckCircle2, Coins, ChevronDown, FileSpreadsheet, ImagePlus, Printer, CreditCard, Loader2, Mail, Navigation, ReceiptText, Save, UserCheck, UserPlus, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useApi, useLive } from '../lib/live';
@@ -16,6 +16,7 @@ import { Alert, Button, Card, CardBreakdown, CardHeader, EmptyState, Field, Inpu
 import { can } from '../lib/perms';
 import { DateTimePicker } from '../components/Pickers';
 import { ImportOrders } from '../components/ImportOrders';
+import { ClientOrders } from '../components/ClientOrders';
 import { bookmarkText, clearBookmarkText } from '../lib/bookmarklet';
 
 interface ClientInfo { client: { code: string; full_name: string | null }; stats: { total: number; count: number } }
@@ -44,7 +45,12 @@ export default function Kassa() {
   const toast = useToast();
   const today = todayTashkent();
 
-  const [clientCode, setClientCode] = useState('');
+  // "Mijozga berish" sends the client and the owed order numbers here: #/kassa?client=106457&orders=111111,222222
+  const [prefill] = useState(() => {
+    const p = new URLSearchParams(window.location.hash.split('?')[1] || '');
+    return { client: (p.get('client') || '').toUpperCase().slice(0, 40), orders: (p.get('orders') || '').split(',').filter((n) => /^\d{6}$/.test(n)) };
+  });
+  const [clientCode, setClientCode] = useState(prefill.client);
   const [clientName, setClientName] = useState('');
   const [amountText, setAmountText] = useState('');
   const [method, setMethod] = useState<Method>('cash');
@@ -59,9 +65,9 @@ export default function Kassa() {
   const [cardOpen, setCardOpen] = useState(false);
   const [note, setNote] = useState('');
   // "Reyslar soni" for the daily report (otchyot) Excel; 1 unless the client brought more.
-  const [trips, setTrips] = useState('1');
+  const [trips, setTrips] = useState(prefill.orders.length > 1 ? String(Math.min(prefill.orders.length, MAX_ORDER_NOS)) : '1');
   // One six-digit order number (Buyurtma №) for each trip; the boxes follow "Reyslar soni".
-  const [orderNos, setOrderNos] = useState<string[]>(['']);
+  const [orderNos, setOrderNos] = useState<string[]>(prefill.orders.length ? prefill.orders.slice(0, MAX_ORDER_NOS) : ['']);
   const orderRefs = useRef<Array<HTMLInputElement | null>>([]);
   const tripCount = /^\d{1,3}$/.test(trips) ? Number(trips) : 0;
   const boxCount = Math.min(tripCount, MAX_ORDER_NOS);
@@ -90,6 +96,18 @@ export default function Kassa() {
   const [lookup, setLookup] = useState<{ state: 'idle' | 'loading' | 'found' | 'new'; info?: ClientInfo }>({ state: 'idle' });
   const [now, setNow] = useState(nowIso);
   const codeRef = useRef<HTMLInputElement>(null);
+  // The client's trips still in the warehouse, to hand them over from here too.
+  const canGive = can(user, 'orders.manage');
+  const [giving, setGiving] = useState(false);
+  const stockCode = canGive && (lookup.state === 'found' || lookup.state === 'new') && /\d{3,}/.test(clientCode.trim().toUpperCase()) ? clientCode.trim().toUpperCase() : '';
+  const stock = useApi<{ code: string; items: Array<{ amount: number; payment_id: string | null; prepaid_at: string | null; noted_paid_at: string | null }> }>(
+    stockCode ? `/orders/client/${encodeURIComponent(stockCode)}` : null);
+  const stockItems = stock.data && stockCode ? stock.data.items : [];
+  const stockOwed = stockItems.filter((o) => !o.payment_id && !o.prepaid_at && !o.noted_paid_at);
+  useEffect(() => {
+    if (prefill.client && window.location.hash.includes('client=')) window.history.replaceState(null, '', '#/kassa');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const amount = Number(amountText.replace(/\D/g, '')) || 0;
   const cashPart = Number(cashText.replace(/\D/g, '')) || 0;
@@ -315,6 +333,26 @@ export default function Kassa() {
                 <Input id="clientName" value={clientName} onChange={(e) => setClientName(e.target.value)} invalid={Boolean(errors.clientName)} placeholder="Ism familiya" className="h-11" />
               </Field>
             </div>
+            {stockItems.length > 0 && (
+              <div className="-mt-1 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface-2 px-3 py-2 text-[13px] anim-fade sm:-mt-2">
+                <Boxes className="size-4 shrink-0 text-ink-3" />
+                <span className="min-w-0 flex-1 text-ink-2">
+                  Omborda <b className="text-ink num">{stockItems.length} ta</b> reys
+                  {stockOwed.length > 0
+                    ? <> · <b className="text-warn num">{stockOwed.length} tasi toʻlanmagan ({money(stockOwed.reduce((n, o) => n + Number(o.amount), 0))})</b></>
+                    : <> · <span className="text-success">hammasi toʻlangan</span></>}
+                </span>
+                <Button size="sm" type="button" onClick={() => setGiving(true)}>Koʻrish va berish</Button>
+              </div>
+            )}
+            {canGive && (
+              <ClientOrders open={giving} initialCode={stockCode} onClose={() => setGiving(false)} onPay={(_code, nos) => {
+                setGiving(false);
+                if (!nos.length) return;
+                const list = nos.slice(0, MAX_ORDER_NOS);
+                setTrips(String(list.length)); setOrderNos(list);
+              }} />
+            )}
 
             <Field label="Toʻlov summasi" required htmlFor="amount" error={errors.amount}>
               <div className="relative">
