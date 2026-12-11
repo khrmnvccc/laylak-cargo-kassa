@@ -208,13 +208,13 @@ export default function Orders() {
   const toggleAll = () => setPicked(allPicked ? new Set() : new Set(inStock.map((o) => o.id)));
 
   // Owner only: every order taken off, to load the admin panel's tabs again from scratch.
-  const [wipe, setWipe] = useState<{ deleting: number; amount: number; kept: number } | null>(null);
+  const [wipe, setWipe] = useState<{ deleting: number; amount: number; kept: number; linked: number } | null>(null);
+  const [wipePaid, setWipePaid] = useState(false);
   const [wipeTyped, setWipeTyped] = useState('');
   const [wipeBusy, setWipeBusy] = useState(false);
-  async function openWipe() {
+  async function openWipe(withPaid = wipePaid) {
     try {
-      setWipeTyped('');
-      setWipe(await api<{ deleting: number; amount: number; kept: number }>('/orders/delete-all', { method: 'POST', body: { dryRun: true } }));
+      setWipe(await api<{ deleting: number; amount: number; kept: number; linked: number }>('/orders/delete-all', { method: 'POST', body: { dryRun: true, withPaid } }));
     } catch (e) {
       toast({ tone: 'error', title: 'Ochilmadi', description: (e as Error).message });
     }
@@ -222,7 +222,7 @@ export default function Orders() {
   async function doWipe() {
     setWipeBusy(true);
     try {
-      const r = await api<{ deleted: number; amount: number }>('/orders/delete-all', { method: 'POST', body: { confirm: wipeTyped } });
+      const r = await api<{ deleted: number; amount: number }>('/orders/delete-all', { method: 'POST', body: { confirm: wipeTyped, withPaid: wipePaid } });
       toast({ tone: 'success', title: `${r.deleted} ta buyurtma oʻchirildi`, description: 'Endi admin paneldan zakladka bilan qayta yuklang' });
       setWipe(null);
       bump();
@@ -274,7 +274,7 @@ export default function Orders() {
           </div>
           <Button className="w-full sm:w-auto" icon={<PackageCheck className="size-4" />} onClick={() => setGiving(true)}>Mijozga berish</Button>
           {user.role === 'owner' && (
-            <Button variant="ghost" className="w-full text-danger sm:w-auto" icon={<Trash2 className="size-4" />} onClick={() => void openWipe()}>Hammasini oʻchirish</Button>
+            <Button variant="ghost" className="w-full text-danger sm:w-auto" icon={<Trash2 className="size-4" />} onClick={() => { setWipeTyped(''); void openWipe(); }}>Hammasini oʻchirish</Button>
           )}
           <form className="flex min-w-0 flex-1 gap-2 sm:flex-none" onSubmit={(e) => { e.preventDefault(); if (manual.trim()) { openSticker(manual.replace(/\D/g, '')); setManual(''); } }}>
             <Input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Stiker kodi" inputMode="numeric" className="h-9 min-w-0 flex-1 sm:w-36 sm:flex-none num" aria-label="Stiker kodi" />
@@ -500,6 +500,13 @@ export default function Orders() {
         <div className="space-y-3 text-sm text-ink-2">
           <p>Tepada tanlangan filialdagi <b className="text-ink">hamma buyurtmalar</b> (omborda, berilgan, toʻlangan va toʻlanmagan) roʻyxatdan chiqadi. Keyin admin paneldagi “Toʻlov kutilmoqda” va “Omborda” tablarini zakladka bilan qaytadan yuklaysiz.</p>
           <p>Kassadagi pul va toʻlovlarga taʼsir qilmaydi.{wipe && wipe.kept > 0 ? ` Kassada toʻlov bilan bogʻlangan ${wipe.kept} tasi qoladi.` : ''}</p>
+          {wipe && wipe.linked > 0 && (
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-line p-2.5">
+              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--primary)]" checked={wipePaid}
+                onChange={(e) => { setWipePaid(e.target.checked); void openWipe(e.target.checked); }} />
+              <span>Kassada toʻlanganlarini ham oʻchirish ({wipe.linked} ta). Toʻlovlar va kassadagi pul joyida qoladi.</span>
+            </label>
+          )}
           <Field label="Tasdiqlash uchun OCHIRISH deb yozing" htmlFor="wipe-confirm">
             <Input id="wipe-confirm" value={wipeTyped} onChange={(e) => setWipeTyped(e.target.value)} autoComplete="off" placeholder="OCHIRISH" />
           </Field>
