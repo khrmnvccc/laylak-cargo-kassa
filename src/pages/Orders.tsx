@@ -207,6 +207,32 @@ export default function Orders() {
   const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const toggleAll = () => setPicked(allPicked ? new Set() : new Set(inStock.map((o) => o.id)));
 
+  // Owner only: every order taken off, to load the admin panel's tabs again from scratch.
+  const [wipe, setWipe] = useState<{ deleting: number; amount: number; kept: number } | null>(null);
+  const [wipeTyped, setWipeTyped] = useState('');
+  const [wipeBusy, setWipeBusy] = useState(false);
+  async function openWipe() {
+    try {
+      setWipeTyped('');
+      setWipe(await api<{ deleting: number; amount: number; kept: number }>('/orders/delete-all', { method: 'POST', body: { dryRun: true } }));
+    } catch (e) {
+      toast({ tone: 'error', title: 'Ochilmadi', description: (e as Error).message });
+    }
+  }
+  async function doWipe() {
+    setWipeBusy(true);
+    try {
+      const r = await api<{ deleted: number; amount: number }>('/orders/delete-all', { method: 'POST', body: { confirm: wipeTyped } });
+      toast({ tone: 'success', title: `${r.deleted} ta buyurtma oʻchirildi`, description: 'Endi admin paneldan zakladka bilan qayta yuklang' });
+      setWipe(null);
+      bump();
+    } catch (e) {
+      toast({ tone: 'error', title: 'Oʻchirilmadi', description: (e as Error).message });
+    } finally {
+      setWipeBusy(false);
+    }
+  }
+
   async function deleteMany() {
     setIssueSaving(true);
     try {
@@ -247,6 +273,9 @@ export default function Orders() {
             <Button className="flex-1 sm:flex-none" icon={<FileSpreadsheet className="size-4" />} onClick={() => setImporting(true)}>Roʻyxatdan yuklash</Button>
           </div>
           <Button className="w-full sm:w-auto" icon={<PackageCheck className="size-4" />} onClick={() => setGiving(true)}>Mijozga berish</Button>
+          {user.role === 'owner' && (
+            <Button variant="ghost" className="w-full text-danger sm:w-auto" icon={<Trash2 className="size-4" />} onClick={() => void openWipe()}>Hammasini oʻchirish</Button>
+          )}
           <form className="flex min-w-0 flex-1 gap-2 sm:flex-none" onSubmit={(e) => { e.preventDefault(); if (manual.trim()) { openSticker(manual.replace(/\D/g, '')); setManual(''); } }}>
             <Input value={manual} onChange={(e) => setManual(e.target.value)} placeholder="Stiker kodi" inputMode="numeric" className="h-9 min-w-0 flex-1 sm:w-36 sm:flex-none num" aria-label="Stiker kodi" />
             <Button type="submit" icon={<ScanLine className="size-4" />}>Ochish</Button>
@@ -463,6 +492,19 @@ export default function Orders() {
         </div>,
         document.body,
       )}
+
+      <Modal open={Boolean(wipe)} onClose={() => setWipe(null)} size="sm" title="Hamma buyurtmalarni oʻchirish"
+        description={wipe ? `${wipe.deleting} ta buyurtma · ${money(wipe.amount)}` : undefined}
+        footer={<><Button onClick={() => setWipe(null)}>Bekor qilish</Button>
+          <Button variant="danger" loading={wipeBusy} disabled={wipeTyped.trim().toUpperCase() !== 'OCHIRISH'} icon={<Trash2 className="size-4" />} onClick={() => void doWipe()}>Oʻchirish</Button></>}>
+        <div className="space-y-3 text-sm text-ink-2">
+          <p>Tepada tanlangan filialdagi <b className="text-ink">hamma buyurtmalar</b> (omborda, berilgan, toʻlangan va toʻlanmagan) roʻyxatdan chiqadi. Keyin admin paneldagi “Toʻlov kutilmoqda” va “Omborda” tablarini zakladka bilan qaytadan yuklaysiz.</p>
+          <p>Kassadagi pul va toʻlovlarga taʼsir qilmaydi.{wipe && wipe.kept > 0 ? ` Kassada toʻlov bilan bogʻlangan ${wipe.kept} tasi qoladi.` : ''}</p>
+          <Field label="Tasdiqlash uchun OCHIRISH deb yozing" htmlFor="wipe-confirm">
+            <Input id="wipe-confirm" value={wipeTyped} onChange={(e) => setWipeTyped(e.target.value)} autoComplete="off" placeholder="OCHIRISH" />
+          </Field>
+        </div>
+      </Modal>
 
       <Modal open={deletingMany} onClose={() => setDeletingMany(false)} size="sm" title={`${pickedOrders.length} ta buyurtmani oʻchirish`}
         description={money(pickedOrders.reduce((n, o) => n + Number(o.amount), 0))}

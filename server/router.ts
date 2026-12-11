@@ -1034,6 +1034,30 @@ route('POST', '/orders/issue', 'orders.manage', async (ctx) => {
   return { issued: issued.n, sitePaid: issued.paid.reduce((s, p) => s + p.amount, 0), sitePayments: issued.paid.length };
 });
 
+// Owner only: every order of the chosen branch taken off at once, to load the admin panel's tabs again from scratch.
+// Soft delete (deleted_at), so a later import adds them anew. Orders with a live kassa payment stay, like in
+// /orders/delete: the kassa's money and payments are untouched. dryRun only counts.
+route('POST', '/orders/delete-all', 'owner', async (ctx) => {
+  const keep = `EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)`;
+  const where = `o.deleted_at IS NULL AND ${inBranch('o.branch_id', 1)}`;
+  if (ctx.body?.dryRun) {
+    const r = (await query<{ n: number; amount: string; kept: number }>(
+      `SELECT COUNT(*) FILTER (WHERE NOT ${keep})::int AS n, COALESCE(SUM(o.amount) FILTER (WHERE NOT ${keep}), 0)::bigint AS amount,
+              COUNT(*) FILTER (WHERE ${keep})::int AS kept FROM orders o WHERE ${where}`, [ctx.view]))[0];
+    return { dryRun: true, deleting: r.n, amount: Number(r.amount), kept: r.kept };
+  }
+  if (String(ctx.body?.confirm || '').trim().toUpperCase() !== 'OCHIRISH') throw new HttpError(400, 'Tasdiqlash uchun OCHIRISH deb yozing');
+  const r = await transaction(async (db) => {
+    const rows = (await db.query(
+      `WITH d AS (UPDATE orders o SET deleted_at = NOW(), updated_at = NOW() WHERE ${where} AND NOT ${keep} RETURNING o.amount)
+       SELECT COUNT(*)::int AS n, COALESCE(SUM(amount), 0)::bigint AS amount FROM d`, [ctx.view],
+    )).rows[0];
+    await audit(db, ctx.user, 'order_delete_all', 'order', null, { count: rows.n, amount: Number(rows.amount) });
+    return rows;
+  });
+  return { deleted: r.n, amount: Number(r.amount) };
+});
+
 // Several ticked orders taken off the list at once. Ones with a live payment stay: cancel the payment first.
 route('POST', '/orders/delete', 'orders.delete', async (ctx) => {
   const ids = Array.isArray(ctx.body?.ids) ? [...new Set(ctx.body.ids.filter((id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)))] : [];
