@@ -2404,6 +2404,15 @@ test('the owner takes every order off at once, kassa-paid ones stay, and the sam
   owner.branch = 1;
   const again = await owner.call('POST', '/orders/import', { rows });
   assert.equal(again.body.adding, 2, 'deleted orders load again');
+  // With "toʻlanganlarini ham": the kassa-paid ones go too, their payments stay.
+  owner.branch = 0;
+  const all = await owner.call('POST', '/orders/delete-all', { dryRun: true, withPaid: true });
+  assert.equal(all.body.kept, 0);
+  assert.ok(all.body.linked > 0);
+  const paysBefore = (await owner.call('GET', '/payments', undefined, { limit: '500' })).body.total;
+  assert.equal((await owner.call('POST', '/orders/delete-all', { confirm: 'OCHIRISH', withPaid: true })).body.deleted, all.body.deleting);
+  assert.equal((await owner.call('GET', '/orders')).body.total, 0);
+  assert.equal((await owner.call('GET', '/payments', undefined, { limit: '500' })).body.total, paysBefore, 'payments untouched');
   // Only the owner.
   const worker = new Client();
   await worker.call('POST', '/auth/login', { username: 'kassir1', password: 'password123' });

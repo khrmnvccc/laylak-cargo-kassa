@@ -1038,13 +1038,15 @@ route('POST', '/orders/issue', 'orders.manage', async (ctx) => {
 // Soft delete (deleted_at), so a later import adds them anew. Orders with a live kassa payment stay, like in
 // /orders/delete: the kassa's money and payments are untouched. dryRun only counts.
 route('POST', '/orders/delete-all', 'owner', async (ctx) => {
-  const keep = `EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)`;
+  // withPaid: the ones paid in the kassa go too (their payments and the kassa's money stay as they are).
+  const linked = `EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)`;
+  const keep = ctx.body?.withPaid === true ? 'FALSE' : linked;
   const where = `o.deleted_at IS NULL AND ${inBranch('o.branch_id', 1)}`;
   if (ctx.body?.dryRun) {
-    const r = (await query<{ n: number; amount: string; kept: number }>(
+    const r = (await query<{ n: number; amount: string; kept: number; linked: number }>(
       `SELECT COUNT(*) FILTER (WHERE NOT ${keep})::int AS n, COALESCE(SUM(o.amount) FILTER (WHERE NOT ${keep}), 0)::bigint AS amount,
-              COUNT(*) FILTER (WHERE ${keep})::int AS kept FROM orders o WHERE ${where}`, [ctx.view]))[0];
-    return { dryRun: true, deleting: r.n, amount: Number(r.amount), kept: r.kept };
+              COUNT(*) FILTER (WHERE ${keep})::int AS kept, COUNT(*) FILTER (WHERE ${linked})::int AS linked FROM orders o WHERE ${where}`, [ctx.view]))[0];
+    return { dryRun: true, deleting: r.n, amount: Number(r.amount), kept: r.kept, linked: r.linked };
   }
   if (String(ctx.body?.confirm || '').trim().toUpperCase() !== 'OCHIRISH') throw new HttpError(400, 'Tasdiqlash uchun OCHIRISH deb yozing');
   const r = await transaction(async (db) => {
@@ -1052,7 +1054,7 @@ route('POST', '/orders/delete-all', 'owner', async (ctx) => {
       `WITH d AS (UPDATE orders o SET deleted_at = NOW(), updated_at = NOW() WHERE ${where} AND NOT ${keep} RETURNING o.amount)
        SELECT COUNT(*)::int AS n, COALESCE(SUM(amount), 0)::bigint AS amount FROM d`, [ctx.view],
     )).rows[0];
-    await audit(db, ctx.user, 'order_delete_all', 'order', null, { count: rows.n, amount: Number(rows.amount) });
+    await audit(db, ctx.user, 'order_delete_all', 'order', null, { count: rows.n, amount: Number(rows.amount), withPaid: ctx.body?.withPaid === true });
     return rows;
   });
   return { deleted: r.n, amount: Number(r.amount) };
