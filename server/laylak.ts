@@ -19,6 +19,8 @@ export interface PaidOrder {
   transport: string;
   weight: number | null;
   places: number | null;
+  /** Days since it reached the warehouse ("3 kun" in the admin panel), when the site says. */
+  days?: number | null;
 }
 
 const ORDER_NO_RE = /^\d{6}$/;
@@ -91,7 +93,9 @@ export function readSiteOrder(raw: unknown, noSumOk = false): (PaidOrder & { pai
   const weight = num(pick(f, (k) => /weight|vazn|kg/.test(last(k))));
   const places = num(pick(f, (k) => /places|quantity|qty|count|joy/.test(last(k))));
   const transport = String(pick(f, (k, v) => /transport|delivery_?type|type|usul/.test(last(k)) && /avia|avto|air|auto|truck|car/i.test(String(v))) ?? '');
+  const daysRaw = num(pick(f, (k) => /^(days|kun|days_?in_?(stock|warehouse)|stock_?days|warehouse_?days)$/.test(last(k))));
   return {
+    days: Number.isInteger(daysRaw) && daysRaw >= 0 && daysRaw < 3650 ? daysRaw : null,
     orderNo, clientCode, amount: Number.isFinite(amount) && amount > 0 ? amount : 0, paid: paidState(f),
     clientName: typeof name === 'string' ? name.trim().slice(0, 80) : '',
     phone: phone ? String(phone).slice(0, 30) : '',
@@ -118,9 +122,10 @@ export function findList(body: unknown): unknown[] {
 }
 
 /** The paid orders in a list; an order that does not say whether it is paid counts as paid only when assumePaid. */
-export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidOrder[]; seen: number; read: number; hint?: string } {
+export function paidOrdersIn(body: unknown, assumePaid = false, assumeUnpaid = false): { orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string } {
   const list = findList(body);
   const orders: PaidOrder[] = [];
+  const unpaid: PaidOrder[] = [];
   const done = new Set<string>();
   let read = 0;
   let hint: string | undefined;
@@ -133,10 +138,10 @@ export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidO
     if (o && !done.has(o.orderNo)) {
       done.add(o.orderNo);
       read += 1;
-      if (o.paid === true || (o.paid === null && assumePaid)) {
-        const { paid: _paid, ...rest } = o;
-        orders.push(rest);
-      }
+      const { paid: _paid, ...rest } = o;
+      if (o.paid === true || (o.paid === null && assumePaid)) orders.push(rest);
+      // On "Toʻlov kutilmoqda" every order is still owed; elsewhere only one that says so. It needs its sum.
+      else if ((o.paid === false || (o.paid === null && assumeUnpaid)) && rest.amount > 0) unpaid.push(rest);
     } else if (!o && !hint && Object.values(v).some((x) => /^\d{6}$/.test(String(x ?? '')))) {
       // Field names only (no values) of something that looks like an order, to see why it was not read.
       hint = Object.keys(v).slice(0, 25).join(',');
@@ -144,7 +149,7 @@ export function paidOrdersIn(body: unknown, assumePaid = false): { orders: PaidO
     for (const x of Object.values(v)) walk(x, depth + 1);
   };
   walk(body, 0);
-  return { orders, seen: Math.max(list.length, read), read, hint };
+  return { orders, unpaid, seen: Math.max(list.length, read), read, hint };
 }
 
 /** From a page's plain text: "TTT-102361 … Buyurtma № 174032 … 35 400 soʻm", for a list drawn without a table. */
@@ -153,13 +158,14 @@ export function textRows(html: string): Array<Record<string, unknown>> {
     .replace(/&nbsp;/g, ' ').replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_m, d) => String.fromCodePoint(Number(d)))
     .replace(/&amp;/g, '&').replace(/\s+/g, ' ');
   const out: Array<Record<string, unknown>> = [];
-  const re = /([A-Z]{1,6}-\d{3,})[\s|]*(?:Buyurtma\s*)?№\s*(\d{6})([\s\S]{0,240}?)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{4,})\s*so['ʻ’`]?m/gi;
+  const re = /([A-Z]{1,6}-\d{3,})[\s|]*(?:Buyurtma\s*)?№\s*(\d{6})([\s\S]{0,240}?)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{4,})\s*so['ʻ’`]?m(?:[\s|]*(\d{1,4})\s*kun\b)?/gi;
   for (const m of text.matchAll(re)) {
     const between = m[3];
     const weight = between.match(/(\d+(?:[.,]\d+)?)\s*kg\b/i)?.[1];
     out.push({
       orderNo: m[2], clientCode: m[1], amount: Number(m[4].replace(/\D/g, '')),
       transport: /avia/i.test(between) ? 'Avia' : /avto/i.test(between) ? 'Avto' : '', weight: weight ? weight.replace(',', '.') : undefined,
+      ...(m[5] != null ? { days: Number(m[5]) } : {}),
     });
   }
   return out;
@@ -186,6 +192,8 @@ export function rawOrders(html: string): Array<Record<string, unknown>> {
 
 /** With only the login and password set: the admin panel's Tekshiruvda and Omborda tabs, where every order is paid. */
 const PANEL_PAID_TABS = ['https://admin.laylak.top/orders?tab=review', 'https://admin.laylak.top/orders?tab=warehouse'];
+/** "Toʻlov kutilmoqda": orders that reached the warehouse and are still owed. */
+const PANEL_UNPAID_TAB = 'https://admin.laylak.top/orders';
 const panelOnly = () => !process.env.LAYLAK_ORDERS_URL && Boolean(process.env.LAYLAK_USERNAME && process.env.LAYLAK_PASSWORD);
 
 export function siteConfigured() {
@@ -280,11 +288,13 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
     const sum = text.match(/(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{4,})\s*so['ʻ’`]?m/i)?.[1];
     if (!code || !no || !sum) continue;
     const weight = text.match(/(\d+(?:[.,]\d+)?)\s*kg\b/i)?.[1];
+    const days = text.match(/(?:^|\|)\s*(\d{1,4})\s*kun\b/i)?.[1];
     const name = cells.find((c) => c && !c.includes(code) && !/№|so['ʻ’`]?m|kg\b|^\d+$|^—$/.test(c));
     out.push({
       orderNo: no, clientCode: code, amount: Number(sum.replace(/\D/g, '')),
       clientName: name || '', transport: /avia/i.test(text) ? 'Avia' : /avto/i.test(text) ? 'Avto' : '',
       weight: weight ? weight.replace(',', '.') : undefined,
+      ...(days != null ? { days: Number(days) } : {}),
     });
   }
   return out;
@@ -295,8 +305,10 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
-export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: number; read: number; hint?: string }> {
+export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string }> {
   const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
+  // LAYLAK_UNPAID_URL: the panel's "Toʻlov kutilmoqda" list (with only login and password set, its own address).
+  const unpaidUrls = panelOnly() ? [process.env.LAYLAK_UNPAID_URL || PANEL_UNPAID_TAB] : String(process.env.LAYLAK_UNPAID_URL || '').split(/[\s,]+/).filter(Boolean);
   if (!urls.length) throw new Error('laylak.top manzili sozlanmagan');
   const assumePaid = panelOnly() || process.env.LAYLAK_PAID_TABS === '1';
   const session = await login();
@@ -305,19 +317,30 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; seen: nu
   if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
   const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
   if (cookie) headers.cookie = cookie;
-  const all = { orders: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined };
-  for (const url of urls) {
+  const all = { orders: [] as PaidOrder[], unpaid: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined };
+  const lists = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
+  for (const { url, unpaidTab } of lists) {
     let next: string | null = url;
     for (let page = 0; next && page < 20; page += 1) {
       const body: any = await getData(next, { headers });
-      let got = paidOrdersIn(body.rows ? { data: body.data } : body, assumePaid);
-      // The page's data did not hold readable orders: take its table instead.
-      if (!got.read && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, assumePaid);
-      all.orders.push(...got.orders); all.seen += got.seen; all.read += got.read;
+      const paidHere = assumePaid && !unpaidTab;
+      let got = paidOrdersIn(body.rows ? { data: body.data } : body, paidHere, unpaidTab);
+      // The page's data did not hold readable orders (or no sums): take its table instead.
+      if ((!got.read || (unpaidTab && !got.unpaid.length)) && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, paidHere, unpaidTab);
+      // A page's table knows "N kun"; its data may not: the day is taken from the table when the data has none.
+      if (body.rows?.length) {
+        const dayOf = new Map(body.rows.filter((r: any) => r.days != null).map((r: any) => [String(r.orderNo), Number(r.days)]));
+        for (const o of [...got.orders, ...got.unpaid]) if (o.days == null && dayOf.has(o.orderNo)) o.days = dayOf.get(o.orderNo) as number;
+      }
+      if (unpaidTab) { all.unpaid.push(...got.unpaid); all.read += got.read; }
+      else { all.orders.push(...got.orders); all.unpaid.push(...got.unpaid); all.seen += got.seen; all.read += got.read; }
       all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta${body.title ? `, sarlavha “${body.title}”` : ''}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}${body.apis?.length ? `, ${body.apis.join(' ')}` : ''}` : undefined);
       const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
       next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
     }
   }
+  // An order on a paid list is paid, even if an owed list still shows it.
+  const paidNos = new Set(all.orders.map((o) => o.orderNo));
+  all.unpaid = all.unpaid.filter((o) => !paidNos.has(o.orderNo));
   return all;
 }
