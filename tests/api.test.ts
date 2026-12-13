@@ -2410,6 +2410,25 @@ test('laylak.top: "saytdan qayta yuklash" takes off the kassa orders and brings 
   }
 });
 
+test('Buyurtmalar: orders in the warehouse 15 days or more move to "Turib qolgan"', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = (await owner.call('GET', '/branches')).body.items[0].id;
+  const day = (n: number) => { const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Tashkent' })); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const imp = await owner.call('POST', '/orders/import', { rows: [
+    { clientCode: '109901', orderNo: '990101', amount: 11000, receivedAt: day(14) },
+    { clientCode: '109902', orderNo: '990102', amount: 12000, receivedAt: day(15) },
+    { clientCode: '109903', orderNo: '990103', amount: 13000, receivedAt: day(30) },
+  ] });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  owner.branch = 0;
+  const nos = async (query: Record<string, string>) => (await owner.call('GET', '/orders', undefined, { q: '9901', ...query })).body.items.map((o: any) => o.order_no);
+  assert.deepEqual(await nos({ place: 'stock', age: 'stale' }), ['990102', '990103'], 'the fewest days first');
+  assert.deepEqual(await nos({ place: 'stock', pay: 'unpaid', age: 'fresh' }), ['990101']);
+  const stats = (await owner.call('GET', '/orders/stats')).body;
+  assert.ok(stats.stale >= 2 && stats.staleAmount >= 25000 && stats.staleDays === 15, JSON.stringify(stats));
+});
+
 test('laylak.top admin panel page: orders are found deep in the page data, or in its plain text when there is no table', async () => {
   const { paidOrdersIn, textRows, nextData, rawOrders } = await import('../server/laylak.js');
   const flight = '0:["$","div",null,{"children":["$","$L5",null,{"initial":{"rows":[{"id":"88f44c2b","orderNumber":"174032","customer":{"fullName":"Jorayev M","code":"TTT-102361"},"pricing":{"total":"$n35400"},"shipping":"AVIA"}]}}]}]';
