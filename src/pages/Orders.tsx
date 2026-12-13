@@ -23,20 +23,24 @@ type Errors = Partial<Record<'clientCode' | 'amount' | 'places' | 'weight' | 're
 const EMPTY = { clientCode: '', clientName: '', phone: '', orderNo: '', transport: 'Avia', places: '1', weight: '', amountText: '', receivedAt: '', note: '' };
 // One list at a time: the trips in the warehouse still to be paid, the paid ones waiting to be picked up,
 // and the ones already handed over.
-type View = 'unpaid' | 'paid' | 'issued';
+// "Turib qolgan": in the warehouse 15 days or more, paid or not, apart from the other two (as on the admin panel).
+type View = 'unpaid' | 'paid' | 'stale' | 'issued';
 /** A link such as #/orders?pay=paid (or the older ?status=…, ?place=issued) opens that list. */
 const hashParams = () => new URLSearchParams(window.location.hash.split('?')[1] || '');
 const viewFromHash = (): View => {
   const p = hashParams();
   if (p.get('place') === 'issued' || p.get('status') === 'issued' || p.get('view') === 'issued') return 'issued';
   const v = p.get('view') || p.get('pay') || p.get('status');
-  return v === 'paid' ? 'paid' : 'unpaid';
+  return v === 'paid' ? 'paid' : v === 'stale' ? 'stale' : 'unpaid';
 };
-const VIEW_QUERY: Record<View, { place: string; pay: string }> = {
-  unpaid: { place: 'stock', pay: 'unpaid' }, paid: { place: 'stock', pay: 'paid' }, issued: { place: 'issued', pay: '' },
+const VIEW_QUERY: Record<View, { place: string; pay: string; age: string }> = {
+  unpaid: { place: 'stock', pay: 'unpaid', age: 'fresh' }, paid: { place: 'stock', pay: 'paid', age: 'fresh' },
+  stale: { place: 'stock', pay: '', age: 'stale' }, issued: { place: 'issued', pay: '', age: '' },
 };
-const VIEW_TITLE: Record<View, string> = { unpaid: 'Toʻlanmagan', paid: 'Toʻlangan, olib ketilmagan', issued: 'Berilgan' };
-interface Stats { stockUnpaid: number; stockUnpaidAmount: number; stockPaid: number; stockPaidAmount: number; sitePaid: number; sitePaidAmount: number }
+const VIEW_TITLE: Record<View, string> = { unpaid: 'Toʻlanmagan', paid: 'Toʻlangan, olib ketilmagan', stale: 'Turib qolgan', issued: 'Berilgan' };
+interface Stats { stockUnpaid: number; stockUnpaidAmount: number; stockPaid: number; stockPaidAmount: number; sitePaid: number; sitePaidAmount: number; stale?: number; staleAmount?: number; stalePaid?: number; staleDays?: number }
+/** Days since the order came in, by Tashkent's date. */
+const daysIn = (receivedAt: string) => Math.max(0, Math.round((Date.parse(todayTashkent()) - Date.parse(String(receivedAt).slice(0, 10))) / 86_400_000));
 
 export default function Orders() {
   const { user } = useAuth();
@@ -354,13 +358,21 @@ export default function Orders() {
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" />
               <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ID, ism, buyurtma yoki stiker kodi" className="h-9 pl-9" />
             </div>
-            <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="Buyurtmalar roʻyxati">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="tablist" aria-label="Buyurtmalar roʻyxati">
               <ViewTab active={view === 'unpaid'} onClick={() => setView('unpaid')} tone="warn" label="Toʻlanmagan"
                 n={stats.data?.stockUnpaid} amount={stats.data?.stockUnpaidAmount} />
               <ViewTab active={view === 'paid'} onClick={() => setView('paid')} tone="success" label="Toʻlangan"
                 n={stats.data?.stockPaid} amount={stats.data?.stockPaidAmount} />
+              <ViewTab active={view === 'stale'} onClick={() => setView('stale')} tone="danger" label={`Turib qolgan · ${stats.data?.staleDays ?? 15}+ kun`}
+                n={stats.data?.stale} amount={stats.data?.staleAmount} />
               <ViewTab active={view === 'issued'} onClick={() => setView('issued')} tone="neutral" label="Berilgan" />
             </div>
+            {view === 'stale' && (
+              <p className="px-0.5 text-xs leading-snug text-ink-3">
+                Omborda {stats.data?.staleDays ?? 15} kun va undan koʻp turgan, hali olib ketilmagan buyurtmalar (toʻlangan ham, toʻlanmagan ham{stats.data?.stalePaid ? `; toʻlangani ${stats.data.stalePaid} ta` : ''}).
+                Ular “Toʻlanmagan” va “Toʻlangan” roʻyxatlaridan shu yerga oʻtadi.
+              </p>
+            )}
             {view === 'paid' && (stats.data?.sitePaid || 0) > 0 && (
               <p className="px-0.5 text-xs leading-snug text-ink-3">
                 Shundan <b className="text-ink-2 num">{stats.data!.sitePaid} tasi</b> laylak.top orqali toʻlangan (<b className="text-ink-2 num">{money(stats.data!.sitePaidAmount)}</b>).
@@ -398,7 +410,7 @@ export default function Orders() {
                     <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-ink-3 num"><TransportTag value={o.transport} />
                       {[o.order_no ? `№${o.order_no}` : '', o.weight ? `${o.weight} kg` : '', o.scan_code, formatDate(o.received_at)].filter(Boolean).join(' · ')}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}</div>
+                    <div className="mt-1.5 flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}{view === 'stale' && <DaysBadge o={o} />}</div>
                   </button>
                   <div className="-my-1 -mr-2 flex shrink-0 flex-col">
                     {!o.payment_id && can(user, 'payments.void') && (
@@ -426,7 +438,7 @@ export default function Orders() {
                       <td className={td}><div className="num">{o.order_no ? `№${o.order_no}` : '—'}</div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-3"><TransportTag value={o.transport} />{o.weight ? `${o.weight} kg` : ''}</div></td>
                       <td className={`${td} text-right font-medium num`}>{money(o.amount)}</td>
-                      <td className={td}><div className="flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}</div></td>
+                      <td className={td}><div className="flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}{view === 'stale' && <DaysBadge o={o} />}</div></td>
                       <td className={`${td} text-right`}>
                         <div className="flex justify-end gap-1">
                           {!o.payment_id && can(user, 'payments.void') && (
@@ -578,14 +590,18 @@ function PaidBadge({ o }: { o: Order }) {
   return <Badge tone="warn">Toʻlanmagan</Badge>;
 }
 
+function DaysBadge({ o }: { o: Order }) {
+  return o.received_at ? <Badge tone="danger">{daysIn(o.received_at)} kun</Badge> : null;
+}
+
 function IssuedBadge({ o }: { o: Order }) {
   return <Badge tone="neutral">Berildi{o.issued_at ? ` ${formatDate(String(o.issued_at).slice(0, 10))}` : ''}</Badge>;
 }
 
 function ViewTab({ active, onClick, label, n, amount, tone }: {
-  active: boolean; onClick: () => void; label: string; n?: number; amount?: number; tone: 'warn' | 'success' | 'neutral';
+  active: boolean; onClick: () => void; label: string; n?: number; amount?: number; tone: 'warn' | 'success' | 'danger' | 'neutral';
 }) {
-  const dot = tone === 'warn' ? 'bg-warn' : tone === 'success' ? 'bg-success' : 'bg-ink-3';
+  const dot = tone === 'warn' ? 'bg-warn' : tone === 'success' ? 'bg-success' : tone === 'danger' ? 'bg-danger' : 'bg-ink-3';
   return (
     <button type="button" role="tab" aria-selected={active} onClick={onClick}
       className={`min-w-0 rounded-lg border px-2.5 py-2 text-left transition-colors ${active ? 'border-[var(--primary)] bg-surface-2 shadow-sm' : 'border-line hover:bg-surface-2'}`}>

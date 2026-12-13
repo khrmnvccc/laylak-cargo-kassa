@@ -542,6 +542,9 @@ const UNPAID_SQL = `((p.id IS NULL OR p.voided_at IS NOT NULL) AND o.prepaid_at 
 const ORDER_NO_SQL = `NULLIF(upper(regexp_replace(COALESCE(o.order_no, ''), '[\\s#№]', '', 'g')), '')`;
 // The client as the kassa keeps it: "SSS-106457" and "106457" are the same client (see clientCodeOf).
 const ORDER_KEY_SQL = `(regexp_replace(upper(o.client_code), '^[A-Z]{1,6}-?([0-9]{3,})$', '\\1') || '|' || ${ORDER_NO_SQL})`;
+// "Turib qolgan": in the warehouse this many days or more (as on the admin panel), kept apart from the fresh ones.
+const STALE_DAYS = 15;
+const STALE_SQL = `(o.received_at <= (NOW() AT TIME ZONE 'Asia/Tashkent')::date - ${STALE_DAYS})`;
 // The printed code: "77" and eight digits, so it never looks like a client ID.
 const SCAN_RE = /^77\d{8}$/;
 
@@ -564,8 +567,12 @@ route('GET', '/orders', 'orders.manage', async (ctx) => {
   if (ctx.query.place === 'issued') where.push('o.issued_at IS NOT NULL');
   if (ctx.query.pay === 'unpaid') where.push(UNPAID_SQL);
   if (ctx.query.pay === 'paid') where.push(`NOT ${UNPAID_SQL}`);
+  // age=fresh: came in less than STALE_DAYS ago; age=stale: "Turib qolgan", the fewest days first.
+  if (ctx.query.age === 'fresh') where.push(`NOT ${STALE_SQL}`);
+  if (ctx.query.age === 'stale') where.push(STALE_SQL);
+  const order = ctx.query.age === 'stale' ? 'o.received_at DESC, o.created_at DESC' : 'o.created_at DESC';
   const [items, count] = await Promise.all([
-    query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${where.join(' AND ')} ORDER BY o.created_at DESC LIMIT ${limit}`, args),
+    query(`SELECT ${ORDER_COLUMNS} FROM ${ORDER_FROM} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ${limit}`, args),
     query(`SELECT COUNT(*)::int AS n, COALESCE(SUM(o.amount), 0)::bigint AS amount FROM ${ORDER_FROM} WHERE ${where.join(' AND ')}`, args),
   ]);
   return { items, total: count[0].n, totalAmount: count[0].amount };
@@ -578,10 +585,13 @@ route('GET', '/orders/stats', 'orders.manage', async (ctx) => {
             COUNT(*) FILTER (WHERE ${UNPAID_SQL})::int AS unpaid,
             COALESCE(SUM(o.amount) FILTER (WHERE ${UNPAID_SQL}), 0)::bigint AS unpaid_amount,
             COUNT(*) FILTER (WHERE o.received_at = $1::date)::int AS today,
-            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND ${UNPAID_SQL})::int AS stock_unpaid,
-            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND ${UNPAID_SQL}), 0)::bigint AS stock_unpaid_amount,
-            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND NOT ${UNPAID_SQL})::int AS stock_paid,
-            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND NOT ${UNPAID_SQL}), 0)::bigint AS stock_paid_amount,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND NOT ${STALE_SQL} AND ${UNPAID_SQL})::int AS stock_unpaid,
+            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND NOT ${STALE_SQL} AND ${UNPAID_SQL}), 0)::bigint AS stock_unpaid_amount,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND NOT ${STALE_SQL} AND NOT ${UNPAID_SQL})::int AS stock_paid,
+            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND NOT ${STALE_SQL} AND NOT ${UNPAID_SQL}), 0)::bigint AS stock_paid_amount,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND ${STALE_SQL})::int AS stale,
+            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND ${STALE_SQL}), 0)::bigint AS stale_amount,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND ${STALE_SQL} AND NOT ${UNPAID_SQL})::int AS stale_paid,
             COUNT(*) FILTER (WHERE o.issued_at IS NULL AND (p.id IS NULL OR p.voided_at IS NOT NULL) AND o.prepaid_at IS NOT NULL AND o.prepaid_by_name = $3)::int AS site_paid,
             COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND (p.id IS NULL OR p.voided_at IS NOT NULL) AND o.prepaid_at IS NOT NULL AND o.prepaid_by_name = $3), 0)::bigint AS site_paid_amount
        FROM ${ORDER_FROM} WHERE o.deleted_at IS NULL AND ${inBranch('o.branch_id', 2)}`,
@@ -594,6 +604,7 @@ route('GET', '/orders/stats', 'orders.manage', async (ctx) => {
     stockUnpaid: r.stock_unpaid, stockUnpaidAmount: Number(r.stock_unpaid_amount),
     stockPaid: r.stock_paid, stockPaidAmount: Number(r.stock_paid_amount),
     sitePaid: r.site_paid, sitePaidAmount: Number(r.site_paid_amount),
+    stale: r.stale, staleAmount: Number(r.stale_amount), stalePaid: r.stale_paid, staleDays: STALE_DAYS,
   };
 });
 
@@ -3878,7 +3889,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -4077,7 +4088,7 @@ async function laylakDue(force = false, quiet = false): Promise<LaylakStatus | n
     const filled = await fillFromSite([...got.orders, ...got.unpaid]).catch((error) => { console.error('laylak.top fill failed', error); return 0; });
     status = {
       at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
-      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages, staleTab: got.staleTab, staleRead: got.staleRead, stalePaid: got.stalePaid, tabs: got.tabs,
       ...(!got.owedRead || got.owedNoSum ? { owedHint: got.owedHint?.slice(0, 300) } : {}),
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
