@@ -44,18 +44,18 @@ export const TEMPLATES: TemplateDef[] = [
     vars: [
       { name: 'soni', label: 'Nechta', sample: '2' },
       { name: 'jami', label: 'Jami', sample: '283 200 soʻm' },
-      { name: 'royxat', label: 'Buyurtmalar', sample: '• №118424 · TTT-106514 · 35 400 soʻm\n• №744857 · TTT-103203 · 247 800 soʻm' },
+      { name: 'royxat', label: 'Buyurtmalar', sample: '• №753799 · 106469 · 63 800 soʻm (yangi)\n• №969111 · 101294 · 155 800 soʻm (yangi)' },
     ],
-    text: '🌐 *laylak.top: {{soni}} ta toʻlov qabul qilindi*\n{{royxat}}\nJami: *{{jami}}*\nPul kassaga tovar berilganda tushadi.',
+    text: '🌐 *laylak.top: {{soni}} ta buyurtma toʻlangan*\n{{royxat}}\nJami: {{jami}}\n_Kassaga pul qoʻshilmadi, buyurtmalar “Toʻlangan” boʻldi._',
   },
   {
     key: 'siteOwed', group: 'kirim', groupChat: true, title: 'laylak.top: yangi toʻlov kutilmoqda', hint: 'Saytning “Toʻlov kutilmoqda” boʻlimiga yangi buyurtma tushganda',
     vars: [
       { name: 'soni', label: 'Nechta', sample: '1' },
       { name: 'jami', label: 'Jami', sample: '70 000 soʻm' },
-      { name: 'royxat', label: 'Buyurtmalar', sample: '• №661003 · TTT-106603 · 70 000 soʻm' },
+      { name: 'royxat', label: 'Buyurtmalar', sample: '• №661003 · 106603 · 70 000 soʻm (yangi)' },
     ],
-    text: '⏳ *laylak.top: {{soni}} ta yangi toʻlov kutilmoqda*\n{{royxat}}\nJami: *{{jami}}*',
+    text: '⏳ *laylak.top: {{soni}} ta buyurtma toʻlov kutilmoqda*\n{{royxat}}\nJami: {{jami}}\n_Kassaga “Toʻlanmagan” boʻlib qoʻshildi._',
   },
   {
     key: 'expense', group: 'chiqim', groupChat: true, title: 'Rasxod qoʻshildi', hint: 'Har bir yangi rasxod yozilganda',
@@ -233,6 +233,7 @@ export function renderTemplate(text: string, values: Record<string, string | und
     if (names.length && names.every((n) => !String(values[n] ?? '').trim())) continue;
     const html = escapeHtml(line)
       .replace(/\*([^*\n]+)\*/g, '<b>$1</b>')
+      .replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, '$1<i>$2</i>')
       .replace(/\{\{\s*(\w+)\s*\}\}/g, (_, n: string) => escapeHtml(String(values[n] ?? '')));
     lines.push(html);
   }

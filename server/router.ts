@@ -4045,7 +4045,7 @@ async function laylakDue(force = false): Promise<LaylakStatus | null> {
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
     if (r.items.length) background(laylakNotify(r.items, 'sitePaid'));
-    if (u.items.length) background(laylakNotify(u.items, 'siteOwed'));
+    if (u.items.length) background(laylakNotify(u.items.map((i) => ({ ...i, added: true })), 'siteOwed'));
   } catch (error) {
     status = { at: new Date().toISOString(), ok: false, source: 'site', error: String((error as Error).message || error).slice(0, 300), seen: 0, paid: 0, marked: 0, added: 0, skipped: 0 };
   }
@@ -4064,7 +4064,7 @@ async function laylakOnRequest() {
 async function laylakNotify(items: Array<{ no: string; client: string; amount: number; added?: boolean }>, template: 'sitePaid' | 'siteOwed' = 'sitePaid') {
   if (!items.length) return;
   const total = items.reduce((s, i) => s + i.amount, 0);
-  const lines = items.slice(0, 15).map((i) => `• №${i.no} · ${i.client} · ${som(i.amount)}`);
+  const lines = items.slice(0, 15).map((i) => `• №${i.no} · ${i.client} · ${som(i.amount)}${i.added ? ' (yangi)' : ''}`);
   if (items.length > 15) lines.push(`… yana ${items.length - 15} ta`);
   await notify(await messageText(template, { soni: String(items.length), jami: som(total), royxat: lines.join('\n') }), template);
 }
