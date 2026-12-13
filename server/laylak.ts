@@ -245,7 +245,11 @@ async function getData(url: string, init: RequestInit) {
   const title = (text.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || '').trim().slice(0, 60);
   const loginPage = /type=["']?password|name=["']?password|\bParol\b/i.test(text);
   const apis = [...new Set(text.match(/\/api\/[a-z0-9_\-/]+/gi) || [])].filter((a) => !/\/api\/auth\//i.test(a)).slice(0, 5);
-  return { next: null, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
+  // The page's own links to other pages ("?page=3"): which name the panel uses, and the last page it offers.
+  const pageLinks = [...text.matchAll(/[?&](?:amp;)?(page|p|pg)=(\d{1,3})\b/g)];
+  const pageParam = pageLinks[0]?.[1] || 'page';
+  const lastPage = pageLinks.reduce((n, m) => Math.max(n, Number(m[2])), 0);
+  return { next: null, pageParam, lastPage, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
 }
 
 /** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
@@ -311,7 +315,7 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
-export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string }> {
+export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string; pages?: number }> {
   const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
   // LAYLAK_UNPAID_URL: the panel's "Toʻlov kutilmoqda" list (with only login and password set, its own address).
   const unpaidUrls = panelOnly() ? [process.env.LAYLAK_UNPAID_URL || PANEL_UNPAID_TAB] : String(process.env.LAYLAK_UNPAID_URL || '').split(/[\s,]+/).filter(Boolean);
@@ -325,9 +329,14 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
   if (cookie) headers.cookie = cookie;
   const all = { orders: [] as PaidOrder[], unpaid: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined, owedRead: 0, owedNoSum: 0, owedHint: undefined as string | undefined };
   const lists = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
+  // Every page of every tab, but within the server's time: at most 60 pages and about 4 minutes in all.
+  const started = Date.now();
+  let pagesRead = 0;
   for (const { url, unpaidTab } of lists) {
     let next: string | null = url;
-    for (let page = 0; next && page < 20; page += 1) {
+    const seenHere = new Set<string>();
+    for (let page = 0; next && page < 30 && pagesRead < 60 && Date.now() - started < 240_000; page += 1) {
+      pagesRead += 1;
       const body: any = await getData(next, { headers });
       const paidHere = assumePaid && !unpaidTab;
       let got = paidOrdersIn(body.rows ? { data: body.data } : body, paidHere, unpaidTab);
@@ -360,11 +369,24 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
       else { all.orders.push(...got.orders); all.unpaid.push(...got.unpaid); all.seen += got.seen; all.read += got.read; }
       all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta${body.title ? `, sarlavha “${body.title}”` : ''}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}${body.apis?.length ? `, ${body.apis.join(' ')}` : ''}` : undefined);
       const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
-      next = typeof link === 'string' && link ? new URL(link, next).toString() : null;
+      const current: string = next;
+      next = typeof link === 'string' && link ? new URL(link, current).toString() : null;
+      // A panel page: the next one is "?page=N+1", while the page links reach it, or while each page still brings
+      // orders not seen before (a panel that ignores the number gives the same page again, and that ends it).
+      if (!next && body?.rows) {
+        const nos = [...got.orders, ...got.unpaid].map((o) => o.orderNo).concat(body.rows.map((r: any) => String(r.orderNo)));
+        const fresh = nos.filter((n) => n && n !== 'undefined' && !seenHere.has(n));
+        nos.forEach((n) => seenHere.add(n));
+        if (fresh.length && (page + 2 <= body.lastPage || !body.lastPage)) {
+          const u = new URL(current);
+          u.searchParams.set(body.pageParam || 'page', String(page + 2));
+          next = u.toString();
+        }
+      }
     }
   }
   // An order on a paid list is paid, even if an owed list still shows it.
   const paidNos = new Set(all.orders.map((o) => o.orderNo));
   all.unpaid = all.unpaid.filter((o) => !paidNos.has(o.orderNo) && o.amount > 0);
-  return all;
+  return { ...all, pages: pagesRead };
 }
