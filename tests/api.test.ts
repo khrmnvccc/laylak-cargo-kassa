@@ -2489,6 +2489,32 @@ test('laylak.top: “Turib qolgan” without a link is found by trying its likel
   }
 });
 
+test('laylak.top: a page with no table gives only what belongs to it (Turib qolgan 15+ days, paid tabs paid)', async () => {
+  const { createServer } = await import('node:http');
+  const page = (orders: unknown[]) => `<html><body><script>self.__next_f.push([1,${JSON.stringify('5:' + JSON.stringify({ orders }) + '\n')}])</script></body></html>`;
+  const o = (no: string, extra: Record<string, unknown>) => ({ publicOrderNo: no, customer: { clientNum: `10${no.slice(2)}` }, totalPrice: 20000, ...extra });
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(req.url === '/paid' ? page([o('701001', {}), o('701002', { paymentStatus: 'unpaid' })])
+      : req.url === '/owed' ? page([]) : req.url === '/stale' ? page([o('701003', { days: 20 }), o('701004', {})]) : page([]));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/paid`;
+  process.env.LAYLAK_UNPAID_URL = `${base}/owed`;
+  process.env.LAYLAK_STALE_URL = `${base}/stale`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  try {
+    const { fetchSiteOrders } = await import('../server/laylak.js');
+    const got = await fetchSiteOrders();
+    assert.deepEqual(got.orders.map((x) => x.orderNo), ['701001']);
+    assert.deepEqual(got.unpaid.map((x) => x.orderNo), ['701003'], 'only the 15+ day one from Turib qolgan; nothing owed from the paid tab');
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_STALE_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
+    server.close();
+  }
+});
+
 test('Buyurtmalar: orders in the warehouse 15 days or more move to "Turib qolgan"', async () => {
   const owner = new Client();
   await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });

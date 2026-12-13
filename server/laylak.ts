@@ -451,6 +451,10 @@ export async function fetchSiteOrders(opts: { probe?: boolean; knownStale?: stri
       const again = (o: PaidOrder) => seenHere.has(o.orderNo);
       got = { ...got, orders: got.orders.filter((o) => !again(o)), unpaid: got.unpaid.filter((o) => !again(o)) };
       if (mixed) {
+        // "Turib qolgan" holds only orders that have stood 15 days and more; anything else its page carries
+        // (other tabs' orders, with no days) is not one of them.
+        const old = (o: PaidOrder) => o.days != null && o.days >= 14;
+        got = { ...got, orders: got.orders.filter(old), unpaid: got.unpaid.filter(old) };
         staleRead += got.orders.length + got.unpaid.length;
         stalePaid += got.orders.length;
         all.seen += got.seen; all.read += got.read;
@@ -464,7 +468,8 @@ export async function fetchSiteOrders(opts: { probe?: boolean; knownStale?: stri
         all.owedNoSum += got.unpaid.length - priced.length;
         all.owedHint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta, jadval qatori ${body.rows.length}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}` : undefined);
       }
-      else { all.orders.push(...got.orders); all.unpaid.push(...got.unpaid); all.seen += got.seen; all.read += got.read; }
+      // On the panel's paid tabs an owed order can only be another tab's, carried in the page's data: not taken.
+      else { all.orders.push(...got.orders); if (!paidHere) all.unpaid.push(...got.unpaid); all.seen += got.seen; all.read += got.read; }
       all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta${body.title ? `, sarlavha “${body.title}”` : ''}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}${body.apis?.length ? `, ${body.apis.join(' ')}` : ''}` : undefined);
       const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
       const current: string = next;
