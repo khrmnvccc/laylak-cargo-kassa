@@ -4044,7 +4044,8 @@ async function laylakDue(force = false): Promise<LaylakStatus | null> {
       owed: u.owed, owedAdded: u.added, unmarked: u.unmarked,
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
-    if (r.items.length) background(laylakNotify(r.items));
+    if (r.items.length) background(laylakNotify(r.items, 'sitePaid'));
+    if (u.items.length) background(laylakNotify(u.items, 'siteOwed'));
   } catch (error) {
     status = { at: new Date().toISOString(), ok: false, source: 'site', error: String((error as Error).message || error).slice(0, 300), seen: 0, paid: 0, marked: 0, added: 0, skipped: 0 };
   }
@@ -4059,14 +4060,13 @@ async function laylakOnRequest() {
   await laylakDue().catch((error) => console.error('laylak.top sync failed', error));
 }
 
-/** One Telegram line for the orders just marked paid (owner's chat, as an order alert). */
-async function laylakNotify(items: Array<{ no: string; client: string; amount: number; added: boolean }>) {
+/** One Telegram message for the orders the site sent: paid ones (sitePaid) or new owed ones (siteOwed), to whoever the owner picked. */
+async function laylakNotify(items: Array<{ no: string; client: string; amount: number; added?: boolean }>, template: 'sitePaid' | 'siteOwed' = 'sitePaid') {
+  if (!items.length) return;
   const total = items.reduce((s, i) => s + i.amount, 0);
-  const lines = items.slice(0, 15).map((i) => `• №${i.no} · ${i.client} · ${som(i.amount)}${i.added ? ' (yangi)' : ''}`);
+  const lines = items.slice(0, 15).map((i) => `• №${i.no} · ${i.client} · ${som(i.amount)}`);
   if (items.length > 15) lines.push(`… yana ${items.length - 15} ta`);
-  const text = `🌐 <b>laylak.top: ${items.length} ta buyurtma toʻlangan</b>\n${lines.join('\n')}\nJami: ${som(total)}\n<i>Kassaga pul qoʻshilmadi, buyurtmalar “Toʻlangan” boʻldi.</i>`;
-  await pushTemplate('payment', text.replace(/<[^>]+>/g, ''), '/#/orders?status=paid').catch(() => undefined);
-  await reportText(text).catch((error) => console.error('laylak.top Telegram failed', error));
+  await notify(await messageText(template, { soni: String(items.length), jami: som(total), royxat: lines.join('\n') }), template);
 }
 
 route('GET', '/laylak', 'orders.manage', async () => {
