@@ -10,6 +10,16 @@ export const isPaidOrder = (o: StockOrder) => Boolean(o.payment_id || o.prepaid_
 /** Paid on laylak.top: its money comes into the kassa (as card) the day it is handed over. */
 export const isSitePaid = (o: StockOrder) => !o.payment_id && Boolean(o.prepaid_at) && o.prepaid_by_name === 'laylak.top';
 const daysIn = (received: string) => Math.max(0, Math.round((Date.parse(todayTashkent()) - Date.parse(received)) / 86_400_000));
+/** Avto and Avia in their own colours, so the two are told apart at a glance. */
+const TRANSPORT_COLOR: Record<string, string> = { avto: '#7c3aed', avia: '#0284c7' };
+export function TransportTag({ value, className }: { value: string | null | undefined; className?: string }) {
+  if (!value) return null;
+  const color = TRANSPORT_COLOR[value.trim().toLowerCase()] || 'var(--ink-3)';
+  return (
+    <span className={cx('inline-flex h-5 shrink-0 items-center rounded-md px-1.5 text-[11px] font-bold uppercase tracking-wide', className)}
+      style={{ color, background: `color-mix(in srgb, ${color} 14%, transparent)` }}>{value}</span>
+  );
+}
 const sum = (list: StockOrder[]) => list.reduce((n, o) => n + Number(o.amount), 0);
 
 /**
@@ -114,9 +124,9 @@ function Group({ title, tone, list, picked, onToggle, onToggleAll, selectable, n
             <>
               {selectable && <input type="checkbox" className="size-5 shrink-0 accent-[var(--primary)]" checked={on} onChange={() => onToggle(o.id)} />}
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-semibold text-ink num">{o.order_no ? `№${o.order_no}` : o.scan_code}</div>
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-ink num"><TransportTag value={o.transport} />{o.order_no ? `№${o.order_no}` : o.scan_code}</div>
                 <div className="text-xs leading-snug text-ink-3 num">
-                  {[o.transport, o.places ? `${o.places} joy` : '', o.weight ? `${o.weight} kg` : '', `kelgan ${formatDate(o.received_at)}`, `${daysIn(o.received_at)} kun`].filter(Boolean).join(' · ')}
+                  {[o.places ? `${o.places} joy` : '', o.weight ? `${o.weight} kg` : '', `kelgan ${formatDate(o.received_at)}`, `${daysIn(o.received_at)} kun`].filter(Boolean).join(' · ')}
                 </div>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1">

@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { useApi, useLive } from '../lib/live';
 import { formatDate, methodLabel, money, todayTashkent } from '../lib/format';
 import type { Order } from '../lib/types';
+import { TransportTag } from './KassaTrips';
 import { Alert, Badge, Button, EmptyState, Input, Modal, cx, useToast } from './ui';
 
 /** An order still in the warehouse; "noted" = its number is written on a kassa payment that is not linked to it. */
@@ -169,9 +170,9 @@ function Group({ title, tone, list, picked, onToggle, onToggleAll, action }: {
             <label className={cx('flex cursor-pointer items-center gap-3 px-3 py-2.5', picked.has(o.id) ? 'bg-surface-2' : 'hover:bg-surface-2')}>
               <input type="checkbox" className="size-4 shrink-0 accent-[var(--primary)]" checked={picked.has(o.id)} onChange={() => onToggle(o.id)} />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-ink num">{o.order_no ? `№${o.order_no}` : o.scan_code}</div>
+                <div className="flex items-center gap-2 text-sm font-medium text-ink num"><TransportTag value={o.transport} />{o.order_no ? `№${o.order_no}` : o.scan_code}</div>
                 <div className="text-xs leading-snug text-ink-3 num">
-                  {[o.transport, o.places ? `${o.places} joy` : '', o.weight ? `${o.weight} kg` : '', formatDate(o.received_at), `${daysIn(o.received_at)} kun omborda`].filter(Boolean).join(' · ')}
+                  {[o.places ? `${o.places} joy` : '', o.weight ? `${o.weight} kg` : '', formatDate(o.received_at), `${daysIn(o.received_at)} kun omborda`].filter(Boolean).join(' · ')}
                 </div>
               </div>
               <div className="flex shrink-0 flex-col items-end gap-1">
