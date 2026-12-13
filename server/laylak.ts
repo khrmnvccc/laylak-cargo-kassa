@@ -87,12 +87,17 @@ export function readSiteOrder(raw: unknown, noSumOk = false): (PaidOrder & { pai
     ?? pick(f, (k, v) => /price|amount|sum|total|cost|narx|to_?pay/.test(last(k)) && !/weight|count|qty|places|id$/.test(last(k)) && num(v) > 0);
   const amount = Math.round(num(amountRaw));
   if (!Number.isFinite(amount) || amount <= 0) { if (!noSumOk) return null; }
-  const name = pick(f, (k, v) => typeof v === 'string' && /(full_?name|fio|^name$|^client_?name$|client\.name|user\.name|customer\.name|first_?name)/.test(k) && !/product|item|city|branch/.test(k));
+  // The client's own name; the panel's operator ("user", "createdBy", the site's own name "laylak") is not the client.
+  const isName = (k: string, v: unknown) => typeof v === 'string' && v.trim().length > 1 && !/^laylak/i.test(v.trim())
+    && !/product|item|city|branch|operator|manager|admin|created|updated|courier|driver|warehouse|source|site|shop|store/.test(k);
+  const name = pick(f, (k, v) => isName(k, v) && /(customer|client|mijoz|recipient|receiver|buyer)[._]?(full_?name|fio|name)|^(client|customer)_?name$/.test(k))
+    ?? pick(f, (k, v) => isName(k, v) && /(full_?name|fio|^name$|first_?name)/.test(k) && !/user/.test(k));
   const phone = pick(f, (k, v) => /phone|tel/.test(last(k)) && /\d{7,}/.test(String(v).replace(/\D/g, '')));
   const paidAtRaw = pick(f, (k, v) => /^(paid_?at|payment_?date|paid_?date|payed_?at)$/.test(last(k)) && Number.isFinite(Date.parse(String(v))));
   const weight = num(pick(f, (k) => /weight|vazn|kg/.test(last(k))));
   const places = num(pick(f, (k) => /places|quantity|qty|count|joy/.test(last(k))));
-  const transport = String(pick(f, (k, v) => /transport|delivery_?type|type|usul/.test(last(k)) && /avia|avto|air|auto|truck|car/i.test(String(v))) ?? '');
+  const TRANSPORT_RE = /\b(avia|aviya|avto|air|auto|truck|plane|road)\b|^(avia|avto)/i;
+  const transport = String(pick(f, (k, v) => /transport|delivery|shipping|shipment|method|mode|type|kind|service|usul|cargo/.test(last(k)) && typeof v === 'string' && TRANSPORT_RE.test(v)) ?? '');
   const daysRaw = num(pick(f, (k) => /^(days|kun|days_?in_?(stock|warehouse)|stock_?days|warehouse_?days)$/.test(last(k))));
   return {
     days: Number.isInteger(daysRaw) && daysRaw >= 0 && daysRaw < 3650 ? daysRaw : null,
@@ -100,7 +105,7 @@ export function readSiteOrder(raw: unknown, noSumOk = false): (PaidOrder & { pai
     clientName: typeof name === 'string' ? name.trim().slice(0, 80) : '',
     phone: phone ? String(phone).slice(0, 30) : '',
     paidAt: paidAtRaw ? new Date(Date.parse(String(paidAtRaw))).toISOString() : null,
-    transport: /avia|air/i.test(transport) ? 'Avia' : /avto|auto|truck|car/i.test(transport) ? 'Avto' : '',
+    transport: /avia|aviya|air|plane/i.test(transport) ? 'Avia' : /avto|auto|truck|road/i.test(transport) ? 'Avto' : '',
     weight: Number.isFinite(weight) && weight > 0 && weight < 100000 ? weight : null,
     places: Number.isInteger(places) && places >= 1 && places <= 1000 ? places : null,
   };
@@ -134,14 +139,15 @@ export function paidOrdersIn(body: unknown, assumePaid = false, assumeUnpaid = f
     if (!v || typeof v !== 'object' || depth > 14) return;
     if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
     // On the panel's paid tabs the order number alone is enough to mark it; the sum may be missing.
-    const o = readSiteOrder(v, assumePaid);
+    const o = readSiteOrder(v, assumePaid || assumeUnpaid);
     if (o && !done.has(o.orderNo)) {
       done.add(o.orderNo);
       read += 1;
       const { paid: _paid, ...rest } = o;
       if (o.paid === true || (o.paid === null && assumePaid)) orders.push(rest);
       // On "Toʻlov kutilmoqda" every order is still owed; elsewhere only one that says so. It needs its sum.
-      else if ((o.paid === false || (o.paid === null && assumeUnpaid)) && rest.amount > 0) unpaid.push(rest);
+      // An owed order needs its sum; on the owed tab one without it is kept so the page's table can give it.
+      else if ((o.paid === false || (o.paid === null && assumeUnpaid)) && (rest.amount > 0 || assumeUnpaid)) unpaid.push(rest);
     } else if (!o && !hint && Object.values(v).some((x) => /^\d{6}$/.test(String(x ?? '')))) {
       // Field names only (no values) of something that looks like an order, to see why it was not read.
       hint = Object.keys(v).slice(0, 25).join(',');
@@ -305,7 +311,7 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
-export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string }> {
+export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string }> {
   const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
   // LAYLAK_UNPAID_URL: the panel's "Toʻlov kutilmoqda" list (with only login and password set, its own address).
   const unpaidUrls = panelOnly() ? [process.env.LAYLAK_UNPAID_URL || PANEL_UNPAID_TAB] : String(process.env.LAYLAK_UNPAID_URL || '').split(/[\s,]+/).filter(Boolean);
@@ -317,7 +323,7 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
   if (token) headers.authorization = /^(bearer|token|basic)\s/i.test(token) ? token : `Bearer ${token}`;
   const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
   if (cookie) headers.cookie = cookie;
-  const all = { orders: [] as PaidOrder[], unpaid: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined };
+  const all = { orders: [] as PaidOrder[], unpaid: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined, owedRead: 0, owedNoSum: 0, owedHint: undefined as string | undefined };
   const lists = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
   for (const { url, unpaidTab } of lists) {
     let next: string | null = url;
@@ -326,13 +332,31 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
       const paidHere = assumePaid && !unpaidTab;
       let got = paidOrdersIn(body.rows ? { data: body.data } : body, paidHere, unpaidTab);
       // The page's data did not hold readable orders (or no sums): take its table instead.
-      if ((!got.read || (unpaidTab && !got.unpaid.length)) && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, paidHere, unpaidTab);
-      // A page's table knows "N kun"; its data may not: the day is taken from the table when the data has none.
-      if (body.rows?.length) {
-        const dayOf = new Map(body.rows.filter((r: any) => r.days != null).map((r: any) => [String(r.orderNo), Number(r.days)]));
-        for (const o of [...got.orders, ...got.unpaid]) if (o.days == null && dayOf.has(o.orderNo)) o.days = dayOf.get(o.orderNo) as number;
+      if ((!got.read || (unpaidTab && !got.unpaid.some((o) => o.amount > 0))) && body.rows?.length) {
+        const fromRows = paidOrdersIn({ rows: body.rows }, paidHere, unpaidTab);
+        if (fromRows.read) got = fromRows;
       }
-      if (unpaidTab) { all.unpaid.push(...got.unpaid); all.read += got.read; }
+      // A page's table knows the sum and "N kun"; its data may not: they are taken from the table when the data has none.
+      if (body.rows?.length) {
+        const rowOf = new Map(body.rows.map((r: any) => [String(r.orderNo), r]));
+        for (const o of [...got.orders, ...got.unpaid]) {
+          const r: any = rowOf.get(o.orderNo);
+          if (!r) continue;
+          if (o.days == null && r.days != null) o.days = Number(r.days);
+          if (!(o.amount > 0) && Number(r.amount) > 0) o.amount = Math.round(Number(r.amount));
+          if (!o.clientCode && r.clientCode) o.clientCode = String(r.clientCode).toUpperCase();
+          if (!o.transport && /^(Avia|Avto)$/.test(String(r.transport))) o.transport = r.transport;
+          if (o.weight == null && Number(r.weight) > 0) o.weight = Number(r.weight);
+          if (!o.clientName && typeof r.clientName === 'string' && r.clientName && !/^laylak/i.test(r.clientName)) o.clientName = r.clientName.slice(0, 80);
+        }
+      }
+      if (unpaidTab) {
+        const priced = got.unpaid.filter((o) => o.amount > 0);
+        all.unpaid.push(...priced);
+        all.owedRead += got.unpaid.length;
+        all.owedNoSum += got.unpaid.length - priced.length;
+        all.owedHint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta, jadval qatori ${body.rows.length}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}` : undefined);
+      }
       else { all.orders.push(...got.orders); all.unpaid.push(...got.unpaid); all.seen += got.seen; all.read += got.read; }
       all.hint ||= got.hint || (body.rows ? `sahifa ${body.size} belgi, “Buyurtma №” ${body.marks} marta${body.title ? `, sarlavha “${body.title}”` : ''}${body.loginPage ? ', kirish sahifasiga oʻxshaydi' : ''}${body.apis?.length ? `, ${body.apis.join(' ')}` : ''}` : undefined);
       const link = body && typeof body === 'object' ? (body.next ?? body.links?.next ?? body.meta?.next ?? body.next_page_url) : null;
@@ -341,6 +365,6 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
   }
   // An order on a paid list is paid, even if an owed list still shows it.
   const paidNos = new Set(all.orders.map((o) => o.orderNo));
-  all.unpaid = all.unpaid.filter((o) => !paidNos.has(o.orderNo));
+  all.unpaid = all.unpaid.filter((o) => !paidNos.has(o.orderNo) && o.amount > 0);
   return all;
 }
