@@ -5,7 +5,7 @@ import { useAuth } from '../lib/auth';
 import { useApi, useLive } from '../lib/live';
 import { groupDigits, money, rangeLabel, relativeDay } from '../lib/format';
 import { useBranches, type Branch } from '../lib/branch';
-import { ADMIN_DEFAULT, NEEDS_KASSA, PERM_GROUPS, PRESETS, can, roleLabel, type Perm } from '../lib/perms';
+import { ADMIN_DEFAULT, NEEDS_KASSA, PERM_GROUPS, PERM_INFO, PRESETS, REQUIRES, can, roleLabel, type Perm } from '../lib/perms';
 import type { Role, Staff } from '../lib/types';
 import { DateRangePicker, presetRange, type Range } from '../components/DateRange';
 import { PhoneRow, Alert, Avatar, Badge, Button, Card, EmptyState, ErrorState, Field, Input, MethodCells, MethodHeads, Modal, PageHeader, Segmented, SkeletonRows, cx, td, th, useToast } from '../components/ui';
@@ -187,7 +187,12 @@ function StaffModal({ staff, onClose }: { staff: Staff | null; onClose: () => vo
     kassir: 'Toʻlov kiritadi. Qolgan ruxsatlarni pastda belgilang',
     ishchi: 'Faqat kelish-ketishini belgilaydi. Kerak boʻlsa pastda ruxsat bering',
   };
-  const toggle = (p: Perm) => setPerms((list) => (list.includes(p) ? list.filter((x) => x !== p) : [...list, p]));
+  // A right that needs another one brings it along; taking the needed one away takes its dependents too.
+  const toggle = (p: Perm) => setPerms((list) => {
+    if (list.includes(p)) return list.filter((x) => x !== p && REQUIRES[x] !== p);
+    const base = REQUIRES[p];
+    return base && !list.includes(base) && can(user, base) ? [...list, p, base] : [...list, p];
+  });
   const [active, setActive] = useState(staff?.is_active ?? true);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -256,9 +261,11 @@ function StaffModal({ staff, onClose }: { staff: Staff | null; onClose: () => vo
                 const mine = g.perms.filter((p) => can(user, p.perm));
                 const onCount = g.perms.filter((p) => perms.includes(p.perm)).length;
                 const allOn = mine.length > 0 && mine.every((p) => perms.includes(p.perm));
-                const setAll = (on: boolean) => setPerms((list) => on
-                  ? [...new Set([...list, ...mine.map((p) => p.perm)])]
-                  : list.filter((x) => !mine.some((p) => p.perm === x)));
+                const setAll = (on: boolean) => setPerms((list) => {
+                  if (on) return [...new Set([...list, ...mine.map((p) => p.perm), ...mine.map((p) => REQUIRES[p.perm]).filter((b): b is Perm => !!b && can(user, b))])];
+                  const off = list.filter((x) => !mine.some((p) => p.perm === x));
+                  return off.filter((x) => !REQUIRES[x] || off.includes(REQUIRES[x]!));
+                });
                 return (
                   <section key={g.title} className="overflow-hidden rounded-xl border border-line">
                     <div className="flex items-center justify-between gap-3 bg-surface-2/70 px-3 py-2">
@@ -275,12 +282,17 @@ function StaffModal({ staff, onClose }: { staff: Staff | null; onClose: () => vo
                         // Nobody can hand out a right they do not have themselves.
                         const allowed = can(user, p.perm);
                         const idle = NEEDS_KASSA.includes(p.perm) && !perms.includes('kassa.cash') && !perms.includes('kassa.card');
+                        const base = REQUIRES[p.perm];
+                        const orphan = base && perms.includes(p.perm) && !perms.includes(base) ? PERM_INFO.find((x) => x.perm === base)?.label : null;
                         return (
                           <label key={p.perm} className={cx('flex items-start gap-3 px-3 py-2.5', allowed ? 'cursor-pointer hover:bg-surface-2/60' : 'opacity-50')}>
                             <input type="checkbox" checked={perms.includes(p.perm)} disabled={!allowed} onChange={() => toggle(p.perm)} className="mt-0.5 size-4 shrink-0 accent-[var(--ink)]" />
                             <span className="min-w-0">
                               <span className="block text-sm text-ink">{p.label}</span>
-                              <span className="block text-xs text-ink-3">{idle && perms.includes(p.perm) ? 'Kassa ochilmagan: avval 1-kassa yoki 2-kassani belgilang' : p.hint}</span>
+                              <span className={cx('block text-xs', (idle && perms.includes(p.perm)) || orphan ? 'text-warn' : 'text-ink-3')}>
+                                {idle && perms.includes(p.perm) ? 'Kassa ochilmagan: avval 1-kassa yoki 2-kassani belgilang'
+                                  : orphan ? `Ishlamaydi: “${orphan}” ham kerak` : p.hint}
+                              </span>
                             </span>
                           </label>
                         );

@@ -1617,7 +1617,14 @@ const CLIENT_SORTS: Record<string, string> = {
   recent: 'last_paid_at DESC NULLS LAST, c.code',
 };
 
+/** Throws 403 unless the person has at least one of these rights (the owner has them all). */
+function needAny(ctx: { user?: AuthUser | null }, perms: Perm[], message = 'Sizda bu amal uchun ruxsat yoʻq') {
+  if (!perms.some((p) => ctx.user?.permissions.includes(p))) throw new HttpError(403, message);
+}
+
+// The client list with each client's money: the Mijozlar page; the kassa and orders look one client up by ID.
 route('GET', '/clients', 'user', async (ctx) => {
+  needAny(ctx, ['clients.view']);
   const term = str(ctx.query.q, 60);
   const sort = CLIENT_SORTS[ctx.query.sort || ''] ? ctx.query.sort! : 'active';
   const limit = Math.min(Math.max(Number(ctx.query.limit) || 50, 1), 200);
@@ -1694,6 +1701,7 @@ route('POST', '/clients/import', 'clients.edit', async (ctx) => {
 });
 
 route('GET', '/clients/:code', 'user', async (ctx) => {
+  needAny(ctx, ['clients.view', 'payments.create', 'orders.manage', 'reports.view']);
   const code = ctx.params.code.toUpperCase();
   const clients = await query(`SELECT code, full_name, phone, created_at FROM clients WHERE code = $1`, [code]);
   if (!clients.length) throw new HttpError(404, 'Bunday ID bilan mijoz topilmadi');
@@ -2797,7 +2805,9 @@ const EXCEL_MONTH_NAMES = ['Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun', '
 const excelFileName = (base: string, month: string) => `${base}_${EXCEL_MONTH_NAMES[Number(month.slice(5, 7)) - 1]}_${month.slice(0, 4)}.xlsx`;
 
 route('GET', '/excel-month', 'user', async () => ({ month: await excelMonth() }));
+// The month in the Excel files' names: changed by whoever downloads them (Kassa balansi, Operatsiyalar).
 route('PUT', '/excel-month', 'user', async (ctx) => {
+  needAny(ctx, ['kassa.cash', 'kassa.card', 'reports.view'], 'Oyni oʻzgartirishga ruxsatingiz yoʻq');
   const month = String(ctx.body?.month ?? '');
   if (!EXCEL_MONTH_RE.test(month)) throw new HttpError(400, 'Oy notoʻgʻri');
   await query(

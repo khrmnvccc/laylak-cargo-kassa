@@ -418,6 +418,16 @@ test('worker permissions are set by the admin and enforced by the server', async
   const own = await w.call('GET', '/payments');
   assert.equal(own.status, 200);
   assert.equal(own.body.items.length, 0, 'without reports a worker sees only their own payments');
+  // Without the Mijozlar right, the client list (with everyone's money) and the Excel month stay closed.
+  assert.equal((await w.call('GET', '/clients')).status, 403);
+  assert.equal((await w.call('PUT', '/excel-month', { month: '2026-12' })).status, 200, 'a kassa holder may move the Excel month');
+  await admin.call('PATCH', `/staff/${id}`, { permissions: ['payments.create'] });
+  assert.equal((await w.call('GET', '/clients')).status, 403);
+  assert.equal((await w.call('GET', '/clients/NO-SUCH-1')).status, 404, 'the kassa still looks one client up by ID');
+  assert.equal((await w.call('PUT', '/excel-month', { month: '2026-12' })).status, 403);
+  await admin.call('PATCH', `/staff/${id}`, { permissions: [] });
+  assert.equal((await w.call('GET', '/clients/NO-SUCH-1')).status, 403);
+  await admin.call('PATCH', `/staff/${id}`, { permissions: ['kassa.cash', 'kassa.card'] });
 
   // Only an admin edits rights; an admin always has every right.
   assert.equal((await w.call('PATCH', `/staff/${id}`, { permissions: ['reports.view'] })).status, 403);

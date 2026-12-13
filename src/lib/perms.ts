@@ -68,6 +68,19 @@ export const PERM_GROUPS: Array<{ title: string; perms: Array<{ perm: Perm; labe
 ];
 export const PERM_INFO = PERM_GROUPS.flatMap((g) => g.perms);
 
+/**
+ * Rights that work only together with another one: the page or list they act on needs it.
+ * Ticking one ticks what it needs; taking the needed one away takes the dependent ones too.
+ */
+export const REQUIRES: Partial<Record<Perm, Perm>> = {
+  'payments.backdate': 'payments.create', // on the Toʻlov kiritish page
+  'payments.void': 'reports.view', // payments are edited in Operatsiyalar and Monitoring
+  'payments.import': 'reports.view', // the upload button is in Operatsiyalar
+  'orders.delete': 'orders.manage', // on the Buyurtmalar page
+  'clients.edit': 'clients.view', // on the Mijozlar page
+  'staff.manage': 'staff.view', // workers are added on the Ishchilar page
+};
+
 /** Rights that need a kassa opened first, or they do nothing. */
 export const NEEDS_KASSA: Perm[] = ['expenses.create', 'expenses.void', 'kassa.adjust', 'kassa.import'];
 
