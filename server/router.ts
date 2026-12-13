@@ -3889,7 +3889,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string; tried?: number }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -4082,13 +4082,22 @@ async function laylakDue(force = false, quiet = false): Promise<LaylakStatus | n
   if (!claimed.length) return null;
   let status: LaylakStatus;
   try {
-    const got = await fetchSiteOrders();
+    // Where "Turib qolgan" was found before; a check pressed by hand looks for it again when it is not known.
+    const knownStale = (await query(`SELECT value FROM app_meta WHERE key = 'laylak_stale_url'`))[0]?.value?.url as string | undefined;
+    const got = await fetchSiteOrders({ probe: force, knownStale });
+    if (got.staleFailed && knownStale) await query(`DELETE FROM app_meta WHERE key = 'laylak_stale_url'`);
+    if (got.staleUrl && got.staleUrl !== knownStale && !process.env.LAYLAK_STALE_URL) {
+      await query(
+        `INSERT INTO app_meta (key, value) VALUES ('laylak_stale_url', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [JSON.stringify({ url: got.staleUrl })],
+      );
+    }
     const r = await applyPaidOrders(got.orders);
     const u = await applyUnpaidOrders(got.unpaid);
     const filled = await fillFromSite([...got.orders, ...got.unpaid]).catch((error) => { console.error('laylak.top fill failed', error); return 0; });
     status = {
       at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
-      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages, staleTab: got.staleTab, staleRead: got.staleRead, stalePaid: got.stalePaid, tabs: got.tabs,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages, staleTab: got.staleTab, staleRead: got.staleRead, stalePaid: got.stalePaid, tabs: got.tabs, tried: got.tried,
       ...(!got.owedRead || got.owedNoSum ? { owedHint: got.owedHint?.slice(0, 300) } : {}),
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };

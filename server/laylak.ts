@@ -251,7 +251,21 @@ async function getData(url: string, init: RequestInit) {
   const lastPage = pageLinks.reduce((n, m) => Math.max(n, Number(m[2])), 0);
   // The panel's tabs ("?tab=review"), to find "Turib qolgan" whatever the panel calls it.
   const tabs = [...new Set([...text.matchAll(/[?&](?:amp;)?tab=([a-z0-9_-]{2,30})/gi)].map((m) => m[1]))];
-  return { next: null, pageParam, lastPage, tabs, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
+  // "Turib qolgan" may be a link of another kind ("/orders/stale", "?status=…"): the address just before its label,
+  // when no other tab's label stands between them.
+  let staleHref: string | undefined;
+  for (const m of text.matchAll(/Turib\s*qolgan/gi)) {
+    const before = text.slice(Math.max(0, (m.index || 0) - 600), m.index);
+    const hrefs = [...before.matchAll(/href=\\?"([^"\\]+)\\?"|"href":"([^"]+)"/g)];
+    const h = hrefs.pop();
+    if (!h || /^(#|javascript:)/i.test(h[1] || h[2])) continue;
+    const between = before.slice((h.index || 0) + h[0].length);
+    if (/Yakunlandi|Yetkazilmoqda|Omborda|Tekshiruvda|kutilmoqda|Kassa/i.test(between)) continue;
+    staleHref = (h[1] || h[2]).replace(/&amp;/g, '&');
+    break;
+  }
+  const links = [...new Set([...text.matchAll(/href=\\?"([^"\\]*orders[^"\\]*)\\?"|"href":"([^"]*orders[^"]*)"/g)].map((m) => (m[1] || m[2]).replace(/&amp;/g, '&')))].slice(0, 12);
+  return { next: null, pageParam, lastPage, tabs, staleHref, links, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
 }
 
 /** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
@@ -337,7 +351,10 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
-export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string; pages?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string }> {
+/** Names the panel may give "Turib qolgan", tried one by one (only on a check pressed by hand) when its page does not link it. */
+const STALE_GUESSES = ['stale', 'stuck', 'overdue', 'aging', 'idle', 'long', 'old', 'late', 'delayed', 'expired', 'waiting', 'unclaimed', 'abandoned', 'stalled', 'dormant', 'turib', 'turib_qolgan', 'turibqolgan', 'pending_pickup', 'not_picked'];
+
+export async function fetchSiteOrders(opts: { probe?: boolean; knownStale?: string } = {}): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string; pages?: number; staleTab?: string; staleUrl?: string; staleRead?: number; stalePaid?: number; tabs?: string; tried?: number; staleFailed?: boolean }> {
   const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
   // LAYLAK_UNPAID_URL: the panel's "Toʻlov kutilmoqda" list (with only login and password set, its own address).
   const unpaidUrls = panelOnly() ? [process.env.LAYLAK_UNPAID_URL || PANEL_UNPAID_TAB] : String(process.env.LAYLAK_UNPAID_URL || '').split(/[\s,]+/).filter(Boolean);
@@ -354,10 +371,14 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
   const lists: List[] = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
   // "Turib qolgan" (15 days and more, paid or not): LAYLAK_STALE_URL, or the panel's own tab of that kind.
   const staleEnv = String(process.env.LAYLAK_STALE_URL || '').trim();
-  if (staleEnv) lists.push({ url: staleEnv, unpaidTab: false, staleTab: true });
-  let staleTab: string | undefined = staleEnv ? 'LAYLAK_STALE_URL' : undefined;
-  let staleRead = 0, stalePaid = 0;
+  const known = staleEnv || opts.knownStale || '';
+  if (known) lists.push({ url: known, unpaidTab: false, staleTab: true });
+  let staleTab: string | undefined = staleEnv ? 'LAYLAK_STALE_URL' : known ? new URL(known).search.slice(1) || new URL(known).pathname : undefined;
+  let staleUrl: string | undefined = known || undefined;
+  let staleRead = 0, stalePaid = 0, tried = 0, probed = false, staleFailed = false;
   const tabsSeen = new Set<string>();
+  const knownNos = new Set<string>();
+  const addStale = (u: string, name: string) => { staleTab = name; staleUrl = u; lists.push({ url: u, unpaidTab: false, staleTab: true }); };
   // Every page of every tab, but within the server's time: at most 60 pages and about 4 minutes in all.
   const started = Date.now();
   let pagesRead = 0;
@@ -367,17 +388,22 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
     const seenHere = new Set<string>();
     for (let page = 0; next && page < 30 && pagesRead < 60 && Date.now() - started < 240_000; page += 1) {
       pagesRead += 1;
-      const body: any = await getData(next, { headers });
+      // A "Turib qolgan" address that no longer answers is dropped (and looked for again); it never stops the rest.
+      const body: any = await getData(next, { headers }).catch((e) => { if (mixed) return null; throw e; });
+      if (!body) { staleFailed = true; staleTab = undefined; staleUrl = undefined; break; }
       for (const t of body?.tabs || []) tabsSeen.add(t);
       if (!staleTab && (panelOnly() || unpaidTab)) {
         const t = (body?.tabs || []).find((x: string) => /stale|stuck|overdue|turib|qolgan|long|old|aging|delay|late|idle|expired/i.test(x));
         if (t) {
-          staleTab = t;
           const u = new URL(url);
           u.searchParams.set('tab', t);
-          lists.push({ url: u.toString(), unpaidTab: false, staleTab: true });
+          addStale(u.toString(), t);
+        } else if (body?.staleHref) {
+          const u = new URL(body.staleHref, next!);
+          addStale(u.toString(), (u.pathname + u.search).slice(0, 60));
         }
       }
+      for (const l of body?.links || []) if (!/[?&]page=/.test(l)) tabsSeen.add(l);
       const paidHere = assumePaid && !unpaidTab && !mixed;
       // On "Turib qolgan" an order is paid only when it says so; the rest are owed.
       const owedHere = unpaidTab || Boolean(mixed);
@@ -407,6 +433,9 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
           if (!o.clientName && typeof r.clientName === 'string' && r.clientName && !/^laylak/i.test(r.clientName)) o.clientName = r.clientName.slice(0, 80);
         }
       }
+      // A page the panel gives again (it ignores the page number) is not counted twice.
+      const again = (o: PaidOrder) => seenHere.has(o.orderNo);
+      got = { ...got, orders: got.orders.filter((o) => !again(o)), unpaid: got.unpaid.filter((o) => !again(o)) };
       if (mixed) {
         staleRead += got.orders.length + got.unpaid.length;
         stalePaid += got.orders.length;
@@ -438,10 +467,34 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
           next = u.toString();
         }
       }
+      for (const o of [...got.orders, ...got.unpaid]) knownNos.add(o.orderNo);
+    }
+    // Every list read and "Turib qolgan" still not found: on a check pressed by hand, its likely names are tried.
+    // The right one shows orders that no other tab has (a name the panel does not know gives its first tab again).
+    if (li === lists.length - 1 && !staleTab && opts.probe && !probed && (panelOnly() || unpaidUrls.length > 0) && Date.now() - started < 150_000) {
+      probed = true;
+      const base = unpaidUrls[0] || urls[0];
+      search: for (const key of ['tab', 'status', 'view', 'filter']) {
+        for (const name of STALE_GUESSES) {
+          if (Date.now() - started > 200_000) break search;
+          const u = new URL(base);
+          u.searchParams.set(key, name);
+          tried += 1;
+          const body: any = await getData(u.toString(), { headers }).catch(() => null);
+          if (!body) continue;
+          let got = paidOrdersIn(body.rows ? { data: body.data } : body, false, true);
+          if (!got.read && body.rows?.length) got = paidOrdersIn({ rows: body.rows }, false, true);
+          const list = [...got.orders, ...got.unpaid];
+          const nos = list.map((o) => o.orderNo);
+          // …and its orders have stood 14 days or more (not the finished ones of "Yakunlandi").
+          const old = list.filter((o) => o.days != null && o.days >= 14).length;
+          if (nos.length && nos.filter((n) => !knownNos.has(n)).length * 2 >= nos.length && old * 2 >= nos.length) { addStale(u.toString(), `${key}=${name}`); break search; }
+        }
+      }
     }
   }
   // An order on a paid list is paid, even if an owed list still shows it.
   const paidNos = new Set(all.orders.map((o) => o.orderNo));
   all.unpaid = all.unpaid.filter((o) => !paidNos.has(o.orderNo) && o.amount > 0);
-  return { ...all, pages: pagesRead, staleTab, staleRead, stalePaid, tabs: [...tabsSeen].join(', ').slice(0, 200) };
+  return { ...all, pages: pagesRead, staleTab, staleUrl, staleRead, stalePaid, tried, staleFailed, tabs: [...tabsSeen].join(', ').slice(0, 300) };
 }

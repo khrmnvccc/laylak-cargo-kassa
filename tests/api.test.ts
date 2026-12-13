@@ -2443,6 +2443,48 @@ test('laylak.top: the panel “Turib qolgan” tab is found and read, paid ones 
   }
 });
 
+test('laylak.top: “Turib qolgan” without a link is found by trying its likely names, then remembered', async () => {
+  const { createServer } = await import('node:http');
+  const stale = (no: string, code: string, days: number, paid: boolean) =>
+    `<tr><td>${no}${paid ? ' <span>Toʻlangan</span>' : ''}<div>29.11.2026</div></td><td><b>Mijoz</b><div>${code} · +998935991226</div></td><td>Avia</td><td>${days}</td><td>1</td><td>30 000 soʻm</td><td>Hali</td></tr>`;
+  const owedRow = `<tr><td>Ism</td><td>TTT-106901</td><td>Buyurtma № 691001</td><td>Avto</td><td>1</td><td>2 kg</td><td>10 000 soʻm</td><td>3 kun</td></tr>`;
+  const table = (rows: string) => `<html><body><button>Turib qolgan</button><table><tbody>${rows}</tbody></table></body></html>`;
+  const asked: string[] = [];
+  const server = createServer((req, res) => {
+    asked.push(req.url || '');
+    res.setHeader('content-type', 'text/html');
+    const u = new URL(req.url || '/', 'http://x');
+    // The panel gives its first tab for a name it does not know; "overdue" is "Turib qolgan".
+    res.end(u.pathname !== '/owed' ? table('') : u.searchParams.get('tab') === 'overdue' ? table(stale('691002', '106902', 17, false) + stale('691003', '106903', 20, true)) : table(owedRow));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/paid`;
+  process.env.LAYLAK_UNPAID_URL = `${base}/owed`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const r = await owner.call('POST', '/laylak/run');
+    assert.equal(r.body.status.ok, true, r.body.status.error);
+    assert.deepEqual([r.body.status.staleTab, r.body.status.staleRead, r.body.status.stalePaid], ['tab=overdue', 2, 1]);
+    const find = async (no: string) => (await owner.call('GET', '/orders', undefined, { q: no })).body.items[0];
+    assert.equal((await find('691002')).prepaid_at, null);
+    assert.equal((await find('691003')).prepaid_by_name, 'laylak.top');
+    // Remembered: the next check goes straight to it, trying nothing.
+    asked.length = 0;
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const again = await owner.call('POST', '/laylak/run');
+    assert.equal(again.body.status.staleTab, 'tab=overdue');
+    assert.equal(again.body.status.tried, 0);
+    assert.ok(!asked.some((a) => /tab=stale/.test(a)));
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
+    server.close();
+  }
+});
+
 test('Buyurtmalar: orders in the warehouse 15 days or more move to "Turib qolgan"', async () => {
   const owner = new Client();
   await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
