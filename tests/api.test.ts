@@ -2469,3 +2469,29 @@ test('"Toʻlov kiritish": ticked warehouse trips are paid and handed over with t
   assert.ok(issued.every((o: any) => o.payment_id), 'each handed-over trip has its payment');
   await owner.call('PUT', '/entry', { entry: { photoRequired: false, orderNosRequired: false } });
 });
+
+test('Reyslar jadvali: the owner keeps the trips list; it reads like the pinned message, Avto first', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  const rows = [
+    { transport: 'Avia', sent: '2026-12-08', arrive: '2026-12-13', arrived: false },
+    { transport: 'Avto', sent: '2026-11-22', arrive: '2026-12-14', arrived: false },
+    { transport: 'Avto', sent: '2026-11-18', arrive: null, arrived: true },
+    { transport: 'Avto', sent: '2026-12-04', arrive: null, arrived: false },
+  ];
+  const put = await owner.call('PUT', '/trips/schedule', { rows, time: '09:00' });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  assert.deepEqual(put.body.lines, [
+    'Avto 18.11 - keldi ✅', 'Avto 22.11 - kelish kuni 14.12', 'Avto 04.12 - kelish kuni aniq emas', 'Avia 08.12 - kelish kuni 13.12',
+  ]);
+  const got = (await owner.call('GET', '/trips/schedule')).body;
+  assert.equal(got.rows.length, 4);
+  assert.equal(got.time, '09:00');
+  assert.ok(got.rows.every((r: any) => r.id), 'each row keeps an id');
+  const bad = await owner.call('PUT', '/trips/schedule', { rows: [{ transport: 'Avto', sent: '2026-12-10', arrive: '2026-12-01' }] });
+  assert.equal(bad.status, 400);
+  assert.equal((await owner.call('PUT', '/trips/schedule', { rows: [], time: '25:00' })).status, 400);
+  const w = new Client();
+  assert.equal((await w.call('GET', '/trips/schedule')).status, 401);
+  await owner.call('PUT', '/trips/schedule', { rows: [] });
+});

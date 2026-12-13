@@ -274,7 +274,7 @@ async function everyChat(config: TelegramConfig, kind: MessageKind, log: { templ
 // The same messages also come as site notifications (web push) to the devices that switched them on:
 // the owner gets every message they did not turn off for their own chat, staff the ones picked for them on Xabarlar.
 const PUSH_PAGE: Record<TemplateKey, string> = {
-  payment: '/#/operations', paymentEdit: '/#/operations', paymentVoid: '/#/operations', expense: '/#/balance', expenseEdit: '/#/balance', expenseVoid: '/#/balance', orderDelete: '/#/orders', checkIn: '/#/attendance', checkOut: '/#/attendance', dailyReport: '/#/daily', monthlyReport: '/#/balance',
+  payment: '/#/operations', paymentEdit: '/#/operations', paymentVoid: '/#/operations', expense: '/#/balance', expenseEdit: '/#/balance', expenseVoid: '/#/balance', orderDelete: '/#/orders', checkIn: '/#/attendance', checkOut: '/#/attendance', dailyReport: '/#/daily', monthlyReport: '/#/balance', tripSchedule: '/#/messages',
 };
 
 /** Telegram HTML -> plain text for a notification. */

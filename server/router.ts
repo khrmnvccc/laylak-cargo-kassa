@@ -29,7 +29,7 @@ import { dropSubscription, pushTo, saveSubscription, vapid } from './push.js';
 import { checkArrival, clearDraft, createTrip, getDeliverySettings, getDraft, handleBotButton, handleBotMessage, handleLiveLocation, loadTrips, readPlace, saveDeliverySettings, setBotHook, startPoint, tripMessage } from './delivery.js';
 import { MAX_FEE, MAX_LABEL, MAX_STOPS } from '../src/lib/delivery.js';
 import { gzipSync } from 'node:zlib';
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { EXPENSE_LABELS } from '../src/lib/excelSheets.js';
 import { MAX_TEMPLATE_LENGTH, OWNER_ONLY_TEMPLATES, STAFF_TEMPLATES, TEMPLATE_BY_KEY, renderTemplate, sampleValues, type TemplateChats, type TemplateKey } from '../src/lib/tgTemplates.js';
 import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } from '../src/lib/reportTime.js';
@@ -3129,6 +3129,107 @@ route('PUT', '/telegram/monthly-date', 'owner', async (ctx) => {
   return monthlyPlanView(month, dates, zero);
 });
 
+// Reyslar jadvali: the owner keeps the list of trips (Avto/Avia, the day each left, the day it comes) here
+// instead of a pinned Telegram message, and every morning at its time the list goes out by itself.
+interface TripRow { id: string; transport: 'Avto' | 'Avia'; sent: string; arrive: string | null; arrived: boolean }
+interface TripSchedule { rows: TripRow[]; time: string; enabled: boolean }
+const TRIP_TIME_DEFAULT = '09:00';
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+async function tripSchedule(): Promise<TripSchedule> {
+  const v = (await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'trip_schedule'`))[0]?.value || {};
+  return { rows: Array.isArray(v.rows) ? v.rows : [], time: TIME_RE.test(v.time) ? v.time : TRIP_TIME_DEFAULT, enabled: v.enabled !== false };
+}
+const ddmm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
+/** Avto first, then Avia, each by the day it left: "Avto 22.11 - kelish kuni 14.12". */
+function tripLines(rows: TripRow[]) {
+  const sorted = [...rows].sort((a, b) => (a.transport === b.transport ? a.sent.localeCompare(b.sent) : a.transport === 'Avto' ? -1 : 1));
+  return sorted.map((r) => `${r.transport} ${ddmm(r.sent)} - ${r.arrived ? 'keldi ✅' : r.arrive ? `kelish kuni ${ddmm(r.arrive)}` : 'kelish kuni aniq emas'}`);
+}
+async function tripScheduleText(): Promise<string | null> {
+  const { rows } = await tripSchedule();
+  if (!rows.length) return null;
+  const today = todayTashkent();
+  const todays = rows.filter((r) => !r.arrived && r.arrive === today).map((r) => `${r.transport} ${ddmm(r.sent)}`);
+  return messageText('tripSchedule', { sana: dayLabel(today), reyslar: tripLines(rows).join('\n'), bugun: todays.join(', ') || null });
+}
+async function sendTripSchedule(): Promise<'sent' | 'off' | 'empty' | 'nobody'> {
+  if (!(await getTelegram())?.chatId) throw new HttpError(400, 'Telegram ulanmagan');
+  if (!(await tripSchedule()).rows.length) return 'empty';
+  const text = await tripScheduleText();
+  if (!text) return 'off';
+  return (await sendReport(text, 'tripSchedule')) ? 'sent' : 'nobody';
+}
+/** Once a day after its time (Tashkent), from the clock (/cron/daily, every 5 minutes around 9:00) and from requests. */
+async function deliverTripSchedule(): Promise<{ sent: boolean; reason?: string }> {
+  const plan = await tripSchedule();
+  if (!plan.enabled || !plan.rows.length) return { sent: false, reason: 'off' };
+  const now = tashkentNowLocal();
+  const day = now.slice(0, 10);
+  if (now.slice(11, 16) < plan.time) return { sent: false, reason: 'early' };
+  // Not hours late: a morning list that comes in the evening is of no use.
+  const [h, m] = plan.time.split(':').map(Number);
+  const lateBy = (Number(now.slice(11, 13)) * 60 + Number(now.slice(14, 16))) - (h * 60 + m);
+  if (lateBy > 180) return { sent: false, reason: 'missed' };
+  if (tripSentOn === day) return { sent: false, reason: 'already-sent' };
+  const claimed = await query(
+    `INSERT INTO app_meta (key, value) VALUES ('trip_schedule_sent', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      WHERE app_meta.value->>'day' IS DISTINCT FROM $2 RETURNING key`,
+    [JSON.stringify({ day }), day],
+  );
+  tripSentOn = day;
+  if (!claimed.length) return { sent: false, reason: 'already-sent' };
+  try {
+    const r = await sendTripSchedule();
+    return r === 'sent' ? { sent: true } : { sent: false, reason: r };
+  } catch (error) {
+    tripSentOn = null;
+    await query(`DELETE FROM app_meta WHERE key = 'trip_schedule_sent'`);
+    if (error instanceof HttpError && error.status === 400) return { sent: false, reason: 'not-connected' };
+    throw error;
+  }
+}
+let tripSentOn: string | null = null;
+
+route('GET', '/trips/schedule', 'messages.manage', async () => {
+  const plan = await tripSchedule();
+  const sent = (await query<{ value: any; updated_at: string }>(`SELECT value, updated_at FROM app_meta WHERE key = 'trip_schedule_sent'`))[0];
+  return { ...plan, lines: tripLines(plan.rows), sentAt: sent?.updated_at ?? null };
+});
+
+route('PUT', '/trips/schedule', 'messages.manage', async (ctx) => {
+  const b = ctx.body || {};
+  const raw = Array.isArray(b.rows) ? b.rows.slice(0, 60) : [];
+  const rows: TripRow[] = [];
+  for (const r of raw) {
+    const transport = r?.transport === 'Avia' ? 'Avia' : r?.transport === 'Avto' ? 'Avto' : null;
+    const sent = String(r?.sent ?? '');
+    const arrive = r?.arrive ? String(r.arrive) : null;
+    if (!transport) throw new HttpError(400, 'Avto yoki Avia ni tanlang');
+    if (!DATE_RE.test(sent)) throw new HttpError(400, 'Reys ketgan kunni kiriting');
+    if (arrive && !DATE_RE.test(arrive)) throw new HttpError(400, 'Kelish kuni notoʻgʻri');
+    if (arrive && arrive < sent) throw new HttpError(400, `${transport} ${ddmm(sent)}: kelish kuni ketgan kundan oldin boʻlmaydi`);
+    rows.push({ id: typeof r?.id === 'string' && /^[\w-]{1,40}$/.test(r.id) ? r.id : randomUUID(), transport, sent, arrive, arrived: r?.arrived === true });
+  }
+  const old = await tripSchedule();
+  const time = b.time === undefined ? old.time : String(b.time);
+  if (!TIME_RE.test(time)) throw new HttpError(400, 'Vaqtni toʻgʻri kiriting');
+  const plan: TripSchedule = { rows, time, enabled: b.enabled === undefined ? old.enabled : b.enabled !== false };
+  await query(`INSERT INTO app_meta (key, value) VALUES ('trip_schedule', $1::jsonb)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [JSON.stringify(plan)]);
+  await audit(null, ctx.user, 'trip_schedule_save', 'telegram', null, { rows: rows.length, time, enabled: plan.enabled });
+  return { ...plan, lines: tripLines(rows) };
+});
+
+route('POST', '/trips/schedule/send', 'messages.manage', async (ctx) => {
+  const r = await sendTripSchedule();
+  if (r === 'empty') throw new HttpError(400, 'Jadvalda reys yoʻq');
+  if (r === 'off') throw new HttpError(400, 'Reyslar jadvali xabari oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
+  if (r === 'nobody') throw new HttpError(400, 'Reyslar jadvali hech kimga belgilanmagan. Pastda “Qayerga boradi” ni tanlang');
+  await audit(null, ctx.user, 'trip_schedule_send', 'telegram', null, {});
+  return { ok: true };
+});
+
 // "Hozir yuborish": the owner sends a month's report whenever they like (this month so far, or an earlier one).
 route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
   const today = todayTashkent();
@@ -3745,6 +3846,7 @@ async function dailyReportDue() {
   if (!(await getTelegram())?.chatId) return;
   await deliverDailyReport().catch((error) => console.error('Evening report failed', error));
   await deliverMonthlyReport();
+  await deliverTripSchedule().catch((error) => console.error('Trip schedule failed', error));
 }
 
 // When the evening report comes: the owner picks the time (Tashkent), between REPORT_TIME_MIN and REPORT_TIME_MAX.
@@ -3943,5 +4045,6 @@ route('GET', '/cron/daily', 'public', async (ctx) => {
   await deliverDue(true).catch((error) => console.error('Broadcast delivery failed', error));
   const laylak = await laylakDue().catch((error) => { console.error('laylak.top sync failed', error); return null; });
   const monthly = await deliverMonthlyReport().catch((error) => { console.error('Monthly report failed', error); return { sent: false, reason: 'error' }; });
-  return { ...(await deliverDailyReport()), monthly, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added } : null };
+  const trips = await deliverTripSchedule().catch((error) => { console.error('Trip schedule failed', error); return { sent: false, reason: 'error' }; });
+  return { ...(await deliverDailyReport()), monthly, trips, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added } : null };
 });

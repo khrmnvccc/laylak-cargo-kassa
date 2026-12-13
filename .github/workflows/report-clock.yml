@@ -3,13 +3,14 @@
 # (Vercel's free-plan cron runs only once an hour, anywhere inside that hour.)
 # The endpoint sends each report at most once and only after its time, so extra calls are harmless.
 # The same call also checks laylak.top for newly paid orders (at most once in 10 minutes), so it runs
-# every 10 minutes through the night and morning as well.
+# every 10 minutes through the night as well. From 08:00 Tashkent it is every 5 minutes, so the morning
+# trip list (Reyslar jadvali, 09:00 by default) goes out close to its time.
 name: Report clock
 
 on:
   schedule:
-    - cron: '*/5 7-18 * * *'
-    - cron: '*/10 0-6,19-23 * * *'
+    - cron: '*/5 3-18 * * *'
+    - cron: '*/10 0-2,19-23 * * *'
   workflow_dispatch:
 
 permissions: {}
