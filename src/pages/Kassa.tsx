@@ -108,6 +108,10 @@ export default function Kassa() {
   const pickedOwed = stockItems.filter((o) => picked.has(o.id) && !isPaidOrder(o));
   const pickedPaid = stockItems.filter((o) => picked.has(o.id) && isPaidOrder(o));
   const pickMode = pickedOwed.length > 0;
+  // While the client's trips are listed, they are ticked there: the number boxes below stay hidden unless asked for.
+  const [manualNos, setManualNos] = useState(false);
+  useEffect(() => setManualNos(false), [stockCode]);
+  const listMode = stockItems.length > 0 && !manualNos;
   const pickedSum = pickedOwed.reduce((n, o) => n + Number(o.amount), 0);
   const togglePick = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const togglePickAll = (list: StockOrder[]) => setPicked((p) => {
@@ -126,6 +130,12 @@ export default function Kassa() {
     setOrderNos(nos.slice(0, MAX_ORDER_NOS));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickKey]);
+  useEffect(() => {
+    if (!listMode || pickKey) return;
+    setOrderNos(['']); setTrips('1');
+    if (amountAuto.current) { amountAuto.current = false; setAmountText(''); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listMode, pickKey]);
   async function issuePaidOnly() {
     setIssuingPaid(true);
     try {
@@ -259,6 +269,7 @@ export default function Kassa() {
     if (!e.trips) {
       if (filledOrderNos.some((n) => !ORDER_NO_RE.test(n))) e.orderNos = 'Buyurtma raqami 6 ta raqamdan iborat boʻlsin';
       else if (new Set(filledOrderNos).size !== filledOrderNos.length) e.orderNos = 'Bir xil buyurtma raqami ikki marta yozilgan';
+      else if (listMode && !pickMode && orderNosRequired) e.orderNos = 'Toʻlanadigan reysni yuqoridagi roʻyxatdan belgilang';
       else if (orderNosRequired && !pickMode && filledOrderNos.length < tripCount) {
         e.orderNos = tripCount === 1 ? 'Buyurtma raqamini kiriting' : `${tripCount} ta buyurtma raqamini kiriting (${filledOrderNos.length} tasi yozilgan)`;
       }
@@ -376,8 +387,16 @@ export default function Kassa() {
               </Field>
             </div>
             {stockCode && (
+              <>
               <KassaTrips code={stockCode} items={stockItems} loading={stock.loading} picked={picked} onToggle={togglePick} onToggleAll={togglePickAll}
                 canIssue={canGive} handOver={handOver} onHandOver={setHandOver} onIssuePaidOnly={() => void issuePaidOnly()} issuing={issuingPaid} />
+              {listMode && errors.orderNos && <div className="-mt-2 px-1 text-sm font-medium text-danger">{errors.orderNos}</div>}
+              {listMode && !pickMode && (
+                <button type="button" className="-mt-2 px-1 text-xs font-medium text-ink-3 underline-offset-2 hover:text-ink hover:underline" onClick={() => setManualNos(true)}>
+                  Reys roʻyxatda yoʻqmi? Buyurtma raqamini qoʻlda yozish
+                </button>
+              )}
+              </>
             )}
 
             <Field label="Toʻlov summasi" required htmlFor="amount" error={errors.amount}>
@@ -475,8 +494,8 @@ export default function Kassa() {
             </Field>
 
             {/* Trips ticked in the list above carry their own count and order numbers, so these boxes are not shown then. */}
-            <div className={cx('grid gap-3 sm:gap-4', !pickMode && 'grid-cols-[5.5rem_minmax(0,1fr)] sm:grid-cols-[8rem_1fr]')}>
-              {!pickMode && (
+            <div className={cx('grid gap-3 sm:gap-4', !pickMode && !listMode && 'grid-cols-[5.5rem_minmax(0,1fr)] sm:grid-cols-[8rem_1fr]')}>
+              {!pickMode && !listMode && (
                 <Field label="Reyslar soni" htmlFor="trips" error={errors.trips}>
                   <Input id="trips" inputMode="numeric" value={trips} onChange={(e) => setTrips(e.target.value.replace(/\D/g, '').slice(0, 3))} invalid={Boolean(errors.trips)} className="num" />
                 </Field>
@@ -486,7 +505,7 @@ export default function Kassa() {
               </Field>
             </div>
 
-            {boxCount > 0 && !pickMode && (
+            {boxCount > 0 && !pickMode && !listMode && (
               <Field label={boxCount === 1 ? 'Buyurtma raqami' : `Buyurtma raqamlari · ${boxCount} ta`} required={orderNosRequired} error={errors.orderNos}
                 hint={orderNosRequired ? 'Har bir reys uchun 6 xonali buyurtma raqami. Hammasi yozilmasa toʻlov saqlanmaydi'
                   : 'Ixtiyoriy. Har bir reys uchun 6 xonali buyurtma raqami'}>

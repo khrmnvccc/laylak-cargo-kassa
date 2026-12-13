@@ -4,6 +4,7 @@ import { BadgeCheck, Copy, FileSpreadsheet, Loader2, PackageCheck, Pencil, X, Pl
 import { LaylakSync } from '../components/LaylakSync';
 import { ImportOrders } from '../components/ImportOrders';
 import { ClientOrders } from '../components/ClientOrders';
+import { TransportTag } from '../components/KassaTrips';
 import { navigate } from '../lib/router';
 import { bookmarkText, clearBookmarkText } from '../lib/bookmarklet';
 import { api, ApiError } from '../lib/api';
@@ -394,8 +395,8 @@ export default function Orders() {
                       <span className="min-w-0 flex-1 truncate text-xs text-ink-3">{o.client_name || ''}</span>
                       <span className="shrink-0 text-sm font-semibold text-ink num">{money(o.amount)}</span>
                     </div>
-                    <div className="mt-0.5 truncate text-xs text-ink-3 num">
-                      {[o.order_no ? `№${o.order_no}` : '', o.transport, o.weight ? `${o.weight} kg` : '', o.scan_code, formatDate(o.received_at)].filter(Boolean).join(' · ')}
+                    <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-ink-3 num"><TransportTag value={o.transport} />
+                      {[o.order_no ? `№${o.order_no}` : '', o.weight ? `${o.weight} kg` : '', o.scan_code, formatDate(o.received_at)].filter(Boolean).join(' · ')}
                     </div>
                     <div className="mt-1.5 flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}</div>
                   </button>
@@ -423,7 +424,7 @@ export default function Orders() {
                         <div className="text-xs text-ink-3">{formatDate(o.received_at)}</div></td>
                       <td className={td}><div className="font-medium num">{o.client_code}</div><div className="text-xs text-ink-3">{o.client_name || ''}</div></td>
                       <td className={td}><div className="num">{o.order_no ? `№${o.order_no}` : '—'}</div>
-                        <div className="text-xs text-ink-3">{[o.transport, o.weight ? `${o.weight} kg` : ''].filter(Boolean).join(' · ')}</div></td>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-3"><TransportTag value={o.transport} />{o.weight ? `${o.weight} kg` : ''}</div></td>
                       <td className={`${td} text-right font-medium num`}>{money(o.amount)}</td>
                       <td className={td}><div className="flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}</div></td>
                       <td className={`${td} text-right`}>
