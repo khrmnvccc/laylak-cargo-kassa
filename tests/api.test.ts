@@ -2476,7 +2476,7 @@ test('laylak.top: “Turib qolgan” without a link is found by trying its likel
     asked.length = 0;
     await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
     const again = await owner.call('POST', '/laylak/run');
-    assert.equal(again.body.status.staleTab, 'tab=overdue');
+    assert.equal(again.body.status.staleTab, '/owed?tab=overdue');
     assert.equal(again.body.status.tried, 0);
     assert.ok(!asked.some((a) => /tab=stale/.test(a)));
   } finally {
