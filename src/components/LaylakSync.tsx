@@ -6,7 +6,7 @@ import { useApi, useLive } from '../lib/live';
 import { dateTime, money } from '../lib/format';
 import { Button, Field, Input, Modal, Segmented, useToast } from './ui';
 
-interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string }
+interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string; tried?: number }
 interface Info {
   settings: { enabled: boolean };
   configured: boolean;
@@ -118,7 +118,7 @@ export function LaylakSync() {
                 <div className="mt-1 text-ink-2">Roʻyxatda {s.seen} ta, toʻlangani {s.paid} ta. Yangi belgilandi: {s.marked}, yangi qoʻshildi: {s.added}{s.skipped ? `, mijoz ID siz oʻtkazib yuborildi: ${s.skipped}` : ''}.
                   {s.owed != null && <> Toʻlov kutilmoqda: {s.owed} ta, yangi qoʻshildi: {s.owedAdded || 0}{s.unmarked ? `, “toʻlangan” belgisi olindi: ${s.unmarked}` : ''}.</>}
                   {s.filled ? <> Avto/Avia, vazn yoki ism toʻldirildi: {s.filled} ta.</> : null}
-                  {s.staleTab ? <> Turib qolgan: {s.staleRead || 0} ta (toʻlangani {s.stalePaid || 0}).</> : s.source === 'site' && s.owed != null ? <span className="text-warn"> “Turib qolgan” tabi topilmadi{s.tabs ? ` (sayt tablari: ${s.tabs})` : ''}.</span> : null}
+                  {s.staleTab ? <> Turib qolgan: {s.staleRead || 0} ta (toʻlangani {s.stalePaid || 0}).</> : s.source === 'site' && s.owed != null ? <span className="text-warn"> “Turib qolgan” tabi topilmadi{s.tried ? `, ${s.tried} ta nom sinab koʻrildi` : ', “Hozir tekshirish” bosilganda qidiriladi'}{s.tabs ? ` (saytdagi havolalar: ${s.tabs})` : ''}.</span> : null}
                   {s.pages ? <> Oʻqilgan sahifalar: {s.pages}.</> : null}
                   {s.reloaded != null ? <> Qayta yuklashda oʻchirilgan: {s.reloaded} ta.</> : null}
                   {s.owedRead != null && (!s.owedRead || !!s.owedNoSum) && (
