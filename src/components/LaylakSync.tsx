@@ -6,7 +6,7 @@ import { useApi, useLive } from '../lib/live';
 import { dateTime, money } from '../lib/format';
 import { Button, Modal, Segmented, useToast } from './ui';
 
-interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number }
+interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number }
 interface Info {
   settings: { enabled: boolean };
   configured: boolean;
@@ -97,7 +97,11 @@ export function LaylakSync() {
               <div className="font-medium text-ink">Oxirgi tekshiruv: {dateTime(s.at)}{s.source === 'push' ? ' (sayt oʻzi yubordi)' : ''}</div>
               {s.ok ? (
                 <div className="mt-1 text-ink-2">Roʻyxatda {s.seen} ta, toʻlangani {s.paid} ta. Yangi belgilandi: {s.marked}, yangi qoʻshildi: {s.added}{s.skipped ? `, mijoz ID siz oʻtkazib yuborildi: ${s.skipped}` : ''}.
-                  {s.owed != null && <> Toʻlov kutilmoqda: {s.owed} ta, yangi qoʻshildi: {s.owedAdded || 0}{s.unmarked ? `, “toʻlangan” belgisi olindi: ${s.unmarked}` : ''}.</>}</div>
+                  {s.owed != null && <> Toʻlov kutilmoqda: {s.owed} ta, yangi qoʻshildi: {s.owedAdded || 0}{s.unmarked ? `, “toʻlangan” belgisi olindi: ${s.unmarked}` : ''}.</>}
+                  {s.filled ? <> Avto/Avia, vazn yoki ism toʻldirildi: {s.filled} ta.</> : null}
+                  {s.owedRead != null && (!s.owedRead || !!s.owedNoSum) && (
+                    <div className="mt-1 text-warn">“Toʻlov kutilmoqda” sahifasidan {s.owedRead ? `${s.owedRead} ta oʻqildi, ${s.owedNoSum} tasining summasi topilmadi` : 'buyurtma oʻqilmadi'}{s.owedHint ? ` (${s.owedHint})` : ''}.</div>
+                  )}</div>
               ) : <div className="mt-1 text-danger">{s.error}</div>}
             </div>
           ) : <p className="text-ink-2">Hali tekshirilmagan.</p>}

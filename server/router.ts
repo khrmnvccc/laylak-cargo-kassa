@@ -3878,7 +3878,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -4032,6 +4032,31 @@ async function applyUnpaidOrders(list: PaidOrder[]) {
   });
 }
 
+/**
+ * Orders the kassa already has get what the site knows and they lack: Avto/Avia, weight, places, the client's name
+ * (a name "laylak…" was the panel's own name, read by mistake before). Nothing the kassa has is overwritten.
+ */
+async function fillFromSite(list: PaidOrder[]) {
+  const rows = list.filter((o) => o.transport || o.weight || o.places || o.clientName);
+  if (!rows.length) return 0;
+  const r = await query(
+    `UPDATE orders o SET
+        transport = COALESCE(NULLIF(o.transport, ''), NULLIF(t.transport, '')),
+        weight = COALESCE(o.weight, t.weight),
+        places = COALESCE(o.places, t.places),
+        client_name = CASE WHEN COALESCE(o.client_name, '') = '' OR o.client_name ILIKE 'laylak%' THEN COALESCE(NULLIF(t.name, ''), o.client_name) ELSE o.client_name END,
+        updated_at = NOW()
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::numeric[], $5::int[], $6::text[]) AS t(no, code, transport, weight, places, name)
+      WHERE o.deleted_at IS NULL AND ${ORDER_NO_SQL} = t.no AND (t.code = '' OR o.client_code = t.code)
+        AND ((COALESCE(o.transport, '') = '' AND COALESCE(t.transport, '') <> '') OR (o.weight IS NULL AND t.weight IS NOT NULL)
+          OR (o.places IS NULL AND t.places IS NOT NULL) OR ((COALESCE(o.client_name, '') = '' OR o.client_name ILIKE 'laylak%') AND COALESCE(t.name, '') <> ''))
+      RETURNING o.id`,
+    [rows.map((o) => o.orderNo), rows.map((o) => (o.clientCode ? clientCodeOf(o.clientCode) : '')), rows.map((o) => o.transport || ''),
+      rows.map((o) => o.weight), rows.map((o) => o.places), rows.map((o) => o.clientName || '')],
+  );
+  return r.length;
+}
+
 /** Asks laylak.top for its orders and marks the paid ones. At most once in 10 minutes unless forced. */
 async function laylakDue(force = false): Promise<LaylakStatus | null> {
   if (!siteConfigured() || !(await laylakSettings()).enabled) return null;
@@ -4049,9 +4074,11 @@ async function laylakDue(force = false): Promise<LaylakStatus | null> {
     const got = await fetchSiteOrders();
     const r = await applyPaidOrders(got.orders);
     const u = await applyUnpaidOrders(got.unpaid);
+    const filled = await fillFromSite([...got.orders, ...got.unpaid]).catch((error) => { console.error('laylak.top fill failed', error); return 0; });
     status = {
       at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
-      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled,
+      ...(!got.owedRead || got.owedNoSum ? { owedHint: got.owedHint?.slice(0, 300) } : {}),
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
     if (r.items.length) background(laylakNotify(r.items, 'sitePaid'));

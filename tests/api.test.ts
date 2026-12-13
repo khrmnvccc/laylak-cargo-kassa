@@ -2315,8 +2315,16 @@ test('laylak.top admin panel: “Toʻlov kutilmoqda” orders are added owed (wi
       return r.body.status;
     };
     const find = async (no: string) => (await owner.call('GET', '/orders', undefined, { q: no })).body.items[0];
+    // Already in the kassa without Avto/Avia and weight, with the panel's own name read by mistake: the site fills them.
+    owner.branch = (await owner.call('GET', '/branches')).body.items[0].id;
+    const pre = await owner.call('POST', '/orders/import', { rows: [{ clientCode: 'TTT-106609', clientName: 'laylak', orderNo: '661009', amount: 40000 }] });
+    assert.equal(pre.body.adding, 1, JSON.stringify(pre.body));
+    owner.branch = 0;
+    owedRows += row('TTT-106609', '661009', '40 000', 5);
     const first = await run();
-    assert.deepEqual([first.added, first.owed, first.owedAdded], [2, 1, 1]);
+    assert.deepEqual([first.added, first.owed, first.owedAdded, first.filled], [2, 2, 1, 1]);
+    const fixed = await find('661009');
+    assert.deepEqual([fixed.transport, Number(fixed.weight), fixed.client_name], ['Avto', 2, 'Mijoz 661009']);
     const owed = await find('661003');
     assert.deepEqual([owed.client_code, owed.amount, owed.transport, owed.prepaid_at, owed.payment_id, String(owed.received_at).slice(0, 10)], ['106603', 70000, 'Avto', null, null, day(3)]);
     assert.equal(String((await find('661002')).received_at).slice(0, 10), day(2), 'the paid tab keeps the panel day too');
@@ -2362,6 +2370,10 @@ test('laylak.top admin panel page: orders are found deep in the page data, or in
   const panel = { data: [{ id: '7-caf', displayNo: 'CU-TTT-106514', publicOrderNo: '118424', sourceKind: 'native', customer: { customerId: 'dfb', clientNum: '106514' } }] };
   assert.deepEqual(paidOrdersIn(panel, true).orders.map((o) => [o.orderNo, o.clientCode, o.amount]), [['118424', 'TTT-106514', 0]]);
   assert.equal(paidOrdersIn(panel, false).orders.length, 0, 'without a sum it is read only on a paid tab');
+  assert.deepEqual(paidOrdersIn(panel, false, true).unpaid.map((o) => [o.orderNo, o.amount]), [['118424', 0]], 'on the owed tab it is kept, for the table to give its sum');
+  // The panel's operator ("laylak") is not the client; "shipping: AVIA" is the transport.
+  const named = { data: [{ publicOrderNo: '118425', displayNo: 'CU-TTT-106515', user: { name: 'laylak' }, customer: { fullName: 'Karimova Gulnoza' }, shipping: 'AVIA', totalPrice: 57400 }] };
+  assert.deepEqual(paidOrdersIn(named, true).orders.map((o) => [o.clientName, o.transport]), [['Karimova Gulnoza', 'Avia']]);
   const broken = '<html><script>self.__next_f.push([1,"14:T12,x \\"displayNo\\":\\"CU-TTT-106514\\",\\"publicOrderNo\\":\\"118424\\""])</script></html>';
   assert.deepEqual(rawOrders(broken), [{ orderNo: '118424', clientCode: 'TTT-106514', amount: 0 }]);
 });
