@@ -200,6 +200,8 @@ export function rawOrders(html: string): Array<Record<string, unknown>> {
 const PANEL_PAID_TABS = ['https://admin.laylak.top/orders?tab=review', 'https://admin.laylak.top/orders?tab=warehouse'];
 /** "Toʻlov kutilmoqda": orders that reached the warehouse and are still owed. */
 const PANEL_UNPAID_TAB = 'https://admin.laylak.top/orders';
+/** "Turib qolgan": 15 days and more in the warehouse, paid or not (its own page, not a ?tab= link). */
+const PANEL_STALE_TAB = 'https://admin.laylak.top/orders/turib-qolgan';
 const panelOnly = () => !process.env.LAYLAK_ORDERS_URL && Boolean(process.env.LAYLAK_USERNAME && process.env.LAYLAK_PASSWORD);
 
 export function siteConfigured() {
@@ -371,9 +373,9 @@ export async function fetchSiteOrders(opts: { probe?: boolean; knownStale?: stri
   const lists: List[] = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
   // "Turib qolgan" (15 days and more, paid or not): LAYLAK_STALE_URL, or the panel's own tab of that kind.
   const staleEnv = String(process.env.LAYLAK_STALE_URL || '').trim();
-  const known = staleEnv || opts.knownStale || '';
+  const known = staleEnv || opts.knownStale || (panelOnly() ? PANEL_STALE_TAB : '');
   if (known) lists.push({ url: known, unpaidTab: false, staleTab: true });
-  let staleTab: string | undefined = staleEnv ? 'LAYLAK_STALE_URL' : known ? new URL(known).search.slice(1) || new URL(known).pathname : undefined;
+  let staleTab: string | undefined = staleEnv ? 'LAYLAK_STALE_URL' : known ? (new URL(known).pathname + new URL(known).search).slice(0, 60) : undefined;
   let staleUrl: string | undefined = known || undefined;
   let staleRead = 0, stalePaid = 0, tried = 0, probed = false, staleFailed = false;
   const tabsSeen = new Set<string>();
