@@ -1,7 +1,7 @@
 // Telegram message texts the owner can change on the Sozlamalar page. Shared by the server (to send)
 // and the browser (to show how a message will look), so both render a text the same way.
 
-export type TemplateKey = 'payment' | 'expense' | 'paymentEdit' | 'paymentVoid' | 'expenseEdit' | 'expenseVoid' | 'orderDelete' | 'checkIn' | 'checkOut' | 'dailyReport' | 'monthlyReport' | 'tripSchedule';
+export type TemplateKey = 'payment' | 'expense' | 'paymentEdit' | 'paymentVoid' | 'expenseEdit' | 'expenseVoid' | 'orderDelete' | 'checkIn' | 'checkOut' | 'dailyReport' | 'monthlyReport' | 'tripSchedule' | 'sitePaid' | 'siteOwed';
 
 /** Where a message belongs in the list: A money in, B money out, C fixes or undoes something, D attendance, E reports. */
 export type TemplateGroup = 'kirim' | 'chiqim' | 'bekor' | 'davomat' | 'hisobot';
@@ -38,6 +38,24 @@ export const TEMPLATES: TemplateDef[] = [
       { name: 'izoh', label: 'Izoh', sample: '' },
     ],
     text: '{{belgi}} *{{turi}} · {{summa}}*\n{{sarlavha}}\n{{mijoz}}\n{{tafsilot}}\n👤 {{kim}} · {{vaqt}}\n📝 {{izoh}}',
+  },
+  {
+    key: 'sitePaid', group: 'kirim', groupChat: true, title: 'laylak.top: toʻlov qabul qilindi', hint: 'Saytda toʻlangan buyurtmalar kassaga kelganda (har 10 daqiqada tekshiriladi)',
+    vars: [
+      { name: 'soni', label: 'Nechta', sample: '2' },
+      { name: 'jami', label: 'Jami', sample: '283 200 soʻm' },
+      { name: 'royxat', label: 'Buyurtmalar', sample: '• №753799 · 106469 · 63 800 soʻm (yangi)\n• №969111 · 101294 · 155 800 soʻm (yangi)' },
+    ],
+    text: '🌐 *laylak.top: {{soni}} ta buyurtma toʻlangan*\n{{royxat}}\nJami: {{jami}}\n_Kassaga pul qoʻshilmadi, buyurtmalar “Toʻlangan” boʻldi._',
+  },
+  {
+    key: 'siteOwed', group: 'kirim', groupChat: true, title: 'laylak.top: yangi toʻlov kutilmoqda', hint: 'Saytning “Toʻlov kutilmoqda” boʻlimiga yangi buyurtma tushganda',
+    vars: [
+      { name: 'soni', label: 'Nechta', sample: '1' },
+      { name: 'jami', label: 'Jami', sample: '70 000 soʻm' },
+      { name: 'royxat', label: 'Buyurtmalar', sample: '• №661003 · 106603 · 70 000 soʻm (yangi)' },
+    ],
+    text: '⏳ *laylak.top: {{soni}} ta buyurtma toʻlov kutilmoqda*\n{{royxat}}\nJami: {{jami}}\n_Kassaga “Toʻlanmagan” boʻlib qoʻshildi._',
   },
   {
     key: 'expense', group: 'chiqim', groupChat: true, title: 'Rasxod qoʻshildi', hint: 'Har bir yangi rasxod yozilganda',
@@ -190,7 +208,7 @@ export function pushTargets(chats: TemplateChats | undefined, staffAllowed: bool
 }
 
 /** Messages a staff member may be given; the evening report carries the backup, so it stays with the owner. */
-export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'expense', 'paymentEdit', 'paymentVoid', 'expenseEdit', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport', 'tripSchedule'];
+export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'expense', 'paymentEdit', 'paymentVoid', 'expenseEdit', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport', 'tripSchedule', 'sitePaid', 'siteOwed'];
 
 /** The evening report carries the Excel files and the backup, so it only ever goes to the owner. */
 export const OWNER_ONLY_TEMPLATES: TemplateKey[] = ['dailyReport'];
@@ -215,6 +233,7 @@ export function renderTemplate(text: string, values: Record<string, string | und
     if (names.length && names.every((n) => !String(values[n] ?? '').trim())) continue;
     const html = escapeHtml(line)
       .replace(/\*([^*\n]+)\*/g, '<b>$1</b>')
+      .replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, '$1<i>$2</i>')
       .replace(/\{\{\s*(\w+)\s*\}\}/g, (_, n: string) => escapeHtml(String(values[n] ?? '')));
     lines.push(html);
   }
