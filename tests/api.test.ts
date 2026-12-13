@@ -2426,3 +2426,46 @@ test('"Turib qolgan" rows from the bookmark: digits-only client, per-row paid ma
   const rows = parseOrderText(t.text);
   assert.deepEqual(rows.map((r) => [r.clientCode, r.orderNo, r.amount, Boolean(r.paid)]), [['TTT-101294', '407564', 32800, false], ['TTT-104701', '667136', 35400, true]]);
 });
+
+test('"Toʻlov kiritish": ticked warehouse trips are paid and handed over with the payment; laylak.top ones come in as card that day', async () => {
+  const owner = new Client();
+  await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+  owner.branch = 1;
+  const rows = [
+    { clientCode: 'SSS-107701', orderNo: '770101', transport: 'Avia', amount: 15000 },
+    { clientCode: '107701', orderNo: '', transport: 'Avto', amount: 25000 },
+    { clientCode: '107701', orderNo: '770103', transport: 'Avto', amount: 40000 },
+    { clientCode: '107701', orderNo: '770104', transport: 'Avto', amount: 9000 },
+  ];
+  const imp = await owner.call('POST', '/orders/import', { rows });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  const byNo = (list: any[], no: string) => list.find((o: any) => (o.order_no || '') === no);
+  const site = byNo(imp.body.orders, '770103');
+  // Paid on laylak.top: marked only.
+  const { query: q } = await import('../server/db.js');
+  await q(`UPDATE orders SET prepaid_at = NOW(), prepaid_by_name = 'laylak.top' WHERE id = $1`, [site.id]);
+  const stats = (await owner.call('GET', '/orders/stats')).body;
+  assert.ok(stats.stockPaid >= 1 && stats.sitePaid >= 1 && stats.sitePaidAmount >= 40000, JSON.stringify(stats));
+  const list = (await owner.call('GET', '/orders/client/107701')).body.items;
+  assert.equal(list.length, 4);
+  const owed = [byNo(list, '770101'), byNo(list, '')];
+  // Order numbers required: a ticked trip without one is still fine, it is tied by the order itself.
+  await owner.call('PUT', '/entry', { entry: { photoRequired: false, orderNosRequired: true } });
+  const before = (await owner.call('GET', '/payments', undefined, { limit: '500' })).body.total;
+  const pay = await owner.call('POST', '/payments', {
+    clientCode: '107701', amount: 40000, method: 'cash', trips: 2, orderNos: ['770101'],
+    orderIds: owed.map((o: any) => o.id), handOver: [...owed.map((o: any) => o.id), site.id],
+  });
+  assert.equal(pay.status, 201, JSON.stringify(pay.body));
+  assert.equal(pay.body.handedOver, 3);
+  assert.equal(pay.body.sitePaid, 40000);
+  const after = (await owner.call('GET', '/orders/client/107701')).body.items;
+  assert.deepEqual(after.map((o: any) => o.order_no), ['770104'], 'the unticked one stays in the warehouse');
+  const pays = (await owner.call('GET', '/payments', undefined, { limit: '500' })).body;
+  assert.equal(Number(pays.total), Number(before) + 80000, 'the cash payment and the laylak.top card payment');
+  assert.equal(Number(pays.card) >= 40000, true);
+  const issued = (await owner.call('GET', '/orders', undefined, { q: '107701', place: 'issued' })).body.items;
+  assert.equal(issued.length, 3);
+  assert.ok(issued.every((o: any) => o.payment_id), 'each handed-over trip has its payment');
+  await owner.call('PUT', '/entry', { entry: { photoRequired: false, orderNosRequired: false } });
+});

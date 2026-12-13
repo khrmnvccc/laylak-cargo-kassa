@@ -20,27 +20,22 @@ import { DatePicker } from '../components/Pickers';
 
 type Errors = Partial<Record<'clientCode' | 'amount' | 'places' | 'weight' | 'receivedAt', string>>;
 const EMPTY = { clientCode: '', clientName: '', phone: '', orderNo: '', transport: 'Avia', places: '1', weight: '', amountText: '', receivedAt: '', note: '' };
-// Two filters apart: where the parcel is, and whether it is paid.
-type Place = 'all' | 'stock' | 'issued';
-type Pay = 'all' | 'unpaid' | 'paid';
-/** A link such as #/orders?status=paid (or ?place=stock&pay=unpaid) opens that list. */
+// One list at a time: the trips in the warehouse still to be paid, the paid ones waiting to be picked up,
+// and the ones already handed over.
+type View = 'unpaid' | 'paid' | 'issued';
+/** A link such as #/orders?pay=paid (or the older ?status=…, ?place=issued) opens that list. */
 const hashParams = () => new URLSearchParams(window.location.hash.split('?')[1] || '');
-const placeFromHash = (): Place => {
+const viewFromHash = (): View => {
   const p = hashParams();
-  const v = p.get('place') || p.get('status');
-  return v === 'stock' || v === 'issued' ? v : 'all';
+  if (p.get('place') === 'issued' || p.get('status') === 'issued' || p.get('view') === 'issued') return 'issued';
+  const v = p.get('view') || p.get('pay') || p.get('status');
+  return v === 'paid' ? 'paid' : 'unpaid';
 };
-const payFromHash = (): Pay => {
-  const p = hashParams();
-  const v = p.get('pay') || p.get('status');
-  return v === 'unpaid' || v === 'paid' ? v : 'all';
+const VIEW_QUERY: Record<View, { place: string; pay: string }> = {
+  unpaid: { place: 'stock', pay: 'unpaid' }, paid: { place: 'stock', pay: 'paid' }, issued: { place: 'issued', pay: '' },
 };
-const PLACE_LABEL: Record<Place, string> = { all: '', stock: 'omborda', issued: 'berilgan' };
-const PAY_LABEL: Record<Pay, string> = { all: '', unpaid: 'toʻlanmagan', paid: 'toʻlangan' };
-const listTitle = (place: Place, pay: Pay) => {
-  const words = [PAY_LABEL[pay], PLACE_LABEL[place]].filter(Boolean).join(', ');
-  return words ? words[0].toUpperCase() + words.slice(1) : 'Jami';
-};
+const VIEW_TITLE: Record<View, string> = { unpaid: 'Toʻlanmagan', paid: 'Toʻlangan, olib ketilmagan', issued: 'Berilgan' };
+interface Stats { stockUnpaid: number; stockUnpaidAmount: number; stockPaid: number; stockPaidAmount: number; sitePaid: number; sitePaidAmount: number }
 
 export default function Orders() {
   const { user } = useAuth();
@@ -52,8 +47,7 @@ export default function Orders() {
   const [saving, setSaving] = useState(false);
   const [known, setKnown] = useState<string | null>(null);
   const [q, setQ] = useState('');
-  const [place, setPlace] = useState<Place>(placeFromHash);
-  const [pay, setPay] = useState<Pay>(payFromHash);
+  const [view, setView] = useState<View>(viewFromHash);
   const [limit, setLimit] = useState(200);
   // Correcting an order uses the same form as a new one.
   const [editing, setEditing] = useState<Order | null>(null);
@@ -76,8 +70,10 @@ export default function Orders() {
     const id = setTimeout(() => setDebounced(q.trim()), 250);
     return () => clearTimeout(id);
   }, [q]);
-  useEffect(() => setLimit(200), [debounced, place, pay]);
-  const list = useApi<{ items: Order[]; total: number; totalAmount: number }>('/orders', { q: debounced, place: place === 'all' ? '' : place, pay: pay === 'all' ? '' : pay, limit: limit > 200 ? limit : '' }, { keep: true });
+  useEffect(() => setLimit(200), [debounced, view]);
+  const list = useApi<{ items: Order[]; total: number; totalAmount: number }>('/orders', { q: debounced, ...VIEW_QUERY[view], limit: limit > 200 ? limit : '' }, { keep: true });
+  // How many trips each list holds, shown on its tab.
+  const stats = useApi<Stats>('/orders/stats');
   // Orders entered twice; only someone who may delete stickers is shown them.
   const dups = useApi<{ groups: Order[][] }>(can(user, 'orders.delete') ? '/orders/duplicates' : null);
   const dupGroups = dups.data?.groups || [];
@@ -88,7 +84,7 @@ export default function Orders() {
   const [issuing, setIssuing] = useState(false);
   const [issueSaving, setIssueSaving] = useState(false);
   const [deletingMany, setDeletingMany] = useState(false);
-  useEffect(() => setPicked(new Set()), [debounced, place, pay]);
+  useEffect(() => setPicked(new Set()), [debounced, view]);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
   const code = form.clientCode.trim().toUpperCase();
   const amount = Number(form.amountText.replace(/\D/g, '')) || 0;
@@ -357,23 +353,24 @@ export default function Orders() {
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-3" />
               <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ID, ism, buyurtma yoki stiker kodi" className="h-9 pl-9" />
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="w-11 shrink-0 text-xs font-medium text-ink-3">Tovar</span>
-                <Segmented className="flex min-w-0 flex-1 [&>button]:flex-1" value={place} onChange={setPlace}
-                  options={[{ value: 'all', label: 'Hammasi' }, { value: 'stock', label: 'Omborda' }, { value: 'issued', label: 'Berilgan' }]} />
-              </div>
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="w-11 shrink-0 text-xs font-medium text-ink-3">Toʻlov</span>
-                <Segmented className="flex min-w-0 flex-1 [&>button]:flex-1" value={pay} onChange={setPay}
-                  options={[{ value: 'all', label: 'Hammasi' }, { value: 'unpaid', label: 'Toʻlanmagan' }, { value: 'paid', label: 'Toʻlangan' }]} />
-              </div>
+            <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="Buyurtmalar roʻyxati">
+              <ViewTab active={view === 'unpaid'} onClick={() => setView('unpaid')} tone="warn" label="Toʻlanmagan"
+                n={stats.data?.stockUnpaid} amount={stats.data?.stockUnpaidAmount} />
+              <ViewTab active={view === 'paid'} onClick={() => setView('paid')} tone="success" label="Toʻlangan"
+                n={stats.data?.stockPaid} amount={stats.data?.stockPaidAmount} />
+              <ViewTab active={view === 'issued'} onClick={() => setView('issued')} tone="neutral" label="Berilgan" />
             </div>
+            {view === 'paid' && (stats.data?.sitePaid || 0) > 0 && (
+              <p className="px-0.5 text-xs leading-snug text-ink-3">
+                Shundan <b className="text-ink-2 num">{stats.data!.sitePaid} tasi</b> laylak.top orqali toʻlangan (<b className="text-ink-2 num">{money(stats.data!.sitePaidAmount)}</b>).
+                Bu pul mijoz olib ketgan kuni “Berildi” bosilganda kassaga karta boʻlib tushadi.
+              </p>
+            )}
           </div>
           {list.data && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2 text-[13px] text-ink-2">
               <span className="min-w-0 flex-1">
-              {listTitle(place, pay)}: <span className="whitespace-nowrap"><b className="text-ink num">{list.data.total} ta</b> · <b className="text-ink num">{money(list.data.totalAmount)}</b></span>
+              {VIEW_TITLE[view]}: <span className="whitespace-nowrap"><b className="text-ink num">{list.data.total} ta</b> · <b className="text-ink num">{money(list.data.totalAmount)}</b></span>
               {list.data.total > items.length && <span className="text-ink-3"> · oxirgi {items.length} tasi koʻrsatilgan</span>}
               </span>
               {items.length > 0 && (
@@ -400,7 +397,7 @@ export default function Orders() {
                     <div className="mt-0.5 truncate text-xs text-ink-3 num">
                       {[o.order_no ? `№${o.order_no}` : '', o.transport, o.weight ? `${o.weight} kg` : '', o.scan_code, formatDate(o.received_at)].filter(Boolean).join(' · ')}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap gap-1"><IssuedBadge o={o} /><PaidBadge o={o} /></div>
+                    <div className="mt-1.5 flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}</div>
                   </button>
                   <div className="-my-1 -mr-2 flex shrink-0 flex-col">
                     {!o.payment_id && can(user, 'payments.void') && (
@@ -428,7 +425,7 @@ export default function Orders() {
                       <td className={td}><div className="num">{o.order_no ? `№${o.order_no}` : '—'}</div>
                         <div className="text-xs text-ink-3">{[o.transport, o.weight ? `${o.weight} kg` : ''].filter(Boolean).join(' · ')}</div></td>
                       <td className={`${td} text-right font-medium num`}>{money(o.amount)}</td>
-                      <td className={td}><div className="flex flex-wrap gap-1"><IssuedBadge o={o} /><PaidBadge o={o} /></div></td>
+                      <td className={td}><div className="flex flex-wrap gap-1"><PaidBadge o={o} />{o.issued_at && <IssuedBadge o={o} />}</div></td>
                       <td className={`${td} text-right`}>
                         <div className="flex justify-end gap-1">
                           {!o.payment_id && can(user, 'payments.void') && (
@@ -581,5 +578,20 @@ function PaidBadge({ o }: { o: Order }) {
 }
 
 function IssuedBadge({ o }: { o: Order }) {
-  return o.issued_at ? <Badge tone="neutral">Berildi</Badge> : <Badge tone="card">Omborda</Badge>;
+  return <Badge tone="neutral">Berildi{o.issued_at ? ` ${formatDate(String(o.issued_at).slice(0, 10))}` : ''}</Badge>;
+}
+
+function ViewTab({ active, onClick, label, n, amount, tone }: {
+  active: boolean; onClick: () => void; label: string; n?: number; amount?: number; tone: 'warn' | 'success' | 'neutral';
+}) {
+  const dot = tone === 'warn' ? 'bg-warn' : tone === 'success' ? 'bg-success' : 'bg-ink-3';
+  return (
+    <button type="button" role="tab" aria-selected={active} onClick={onClick}
+      className={`min-w-0 rounded-lg border px-2.5 py-2 text-left transition-colors ${active ? 'border-[var(--primary)] bg-surface-2 shadow-sm' : 'border-line hover:bg-surface-2'}`}>
+      <span className="flex items-center gap-1.5 text-[13px] font-semibold text-ink"><span className={`size-2 shrink-0 rounded-full ${dot}`} /><span className="truncate">{label}</span></span>
+      {n !== undefined && (
+        <span className="mt-0.5 block truncate text-xs text-ink-3 num"><b className="text-ink-2">{n} ta</b>{amount ? ` · ${money(amount)}` : ''}</span>
+      )}
+    </button>
+  );
 }
