@@ -474,16 +474,19 @@ export default function Kassa() {
               </div>
             </Field>
 
-            <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-3 sm:grid-cols-[8rem_1fr] sm:gap-4">
-              <Field label="Reyslar soni" htmlFor="trips" error={errors.trips}>
-                <Input id="trips" inputMode="numeric" value={trips} onChange={(e) => setTrips(e.target.value.replace(/\D/g, '').slice(0, 3))} invalid={Boolean(errors.trips)} className="num" />
-              </Field>
+            {/* Trips ticked in the list above carry their own count and order numbers, so these boxes are not shown then. */}
+            <div className={cx('grid gap-3 sm:gap-4', !pickMode && 'grid-cols-[5.5rem_minmax(0,1fr)] sm:grid-cols-[8rem_1fr]')}>
+              {!pickMode && (
+                <Field label="Reyslar soni" htmlFor="trips" error={errors.trips}>
+                  <Input id="trips" inputMode="numeric" value={trips} onChange={(e) => setTrips(e.target.value.replace(/\D/g, '').slice(0, 3))} invalid={Boolean(errors.trips)} className="num" />
+                </Field>
+              )}
               <Field label="Izoh" htmlFor="note" error={errors.note} hint="Ixtiyoriy">
                 <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Masalan: 3 ta posilka" rows={2} invalid={Boolean(errors.note)} />
               </Field>
             </div>
 
-            {boxCount > 0 && (
+            {boxCount > 0 && !pickMode && (
               <Field label={boxCount === 1 ? 'Buyurtma raqami' : `Buyurtma raqamlari · ${boxCount} ta`} required={orderNosRequired} error={errors.orderNos}
                 hint={orderNosRequired ? 'Har bir reys uchun 6 xonali buyurtma raqami. Hammasi yozilmasa toʻlov saqlanmaydi'
                   : 'Ixtiyoriy. Har bir reys uchun 6 xonali buyurtma raqami'}>
