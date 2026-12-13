@@ -2419,7 +2419,10 @@ test('laylak.top: the panel “Turib qolgan” tab is found and read, paid ones 
   const server = createServer((req, res) => {
     res.setHeader('content-type', 'text/html');
     res.end(req.url === '/owed' ? table('', tabs) : req.url === '/owed?tab=stuck'
-      ? table(stale('681001', '106811', '24 600', 15, false) + stale('681002', '106812', '16 400', 16, true), tabs) : table(''));
+      ? table(stale('681001', '106811', '24 600', 15, false) + stale('681002', '106812', '16 400', 16, true), tabs)
+        // The page's data also lists orders of other tabs; they are not "Turib qolgan".
+        .replace('</body>', `<script>self.__next_f.push([1,${JSON.stringify('5:' + JSON.stringify({ all: [{ publicOrderNo: '681099', customer: { clientNum: '106899' }, totalPrice: 50000 }] }) + '\n')}])</script></body>`)
+      : table(''));
   });
   await new Promise<void>((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -2437,6 +2440,7 @@ test('laylak.top: the panel “Turib qolgan” tab is found and read, paid ones 
     const owed = await find('681001');
     assert.deepEqual([owed.client_code, owed.amount, owed.client_name, owed.prepaid_at], ['106811', 24600, 'Ism 681001', null]);
     assert.equal((await find('681002')).prepaid_by_name, 'laylak.top');
+    assert.equal(await find('681099'), undefined, 'an order only in the page data is not taken');
   } finally {
     for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
     server.close();
