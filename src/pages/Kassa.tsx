@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Banknote, Boxes, CheckCircle2, Coins, ChevronDown, FileSpreadsheet, ImagePlus, Printer, CreditCard, Loader2, Mail, Navigation, ReceiptText, Save, UserCheck, UserPlus, X } from 'lucide-react';
+import { Banknote, CheckCircle2, Coins, ChevronDown, FileSpreadsheet, ImagePlus, Printer, CreditCard, Loader2, Mail, Navigation, ReceiptText, Save, UserCheck, UserPlus, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useApi, useLive } from '../lib/live';
@@ -16,7 +16,7 @@ import { Alert, Button, Card, CardBreakdown, CardHeader, EmptyState, Field, Inpu
 import { can } from '../lib/perms';
 import { DateTimePicker } from '../components/Pickers';
 import { ImportOrders } from '../components/ImportOrders';
-import { ClientOrders } from '../components/ClientOrders';
+import { KassaTrips, isPaidOrder, type StockOrder } from '../components/KassaTrips';
 import { bookmarkText, clearBookmarkText } from '../lib/bookmarklet';
 
 interface ClientInfo { client: { code: string; full_name: string | null }; stats: { total: number; count: number } }
@@ -96,14 +96,51 @@ export default function Kassa() {
   const [lookup, setLookup] = useState<{ state: 'idle' | 'loading' | 'found' | 'new'; info?: ClientInfo }>({ state: 'idle' });
   const [now, setNow] = useState(nowIso);
   const codeRef = useRef<HTMLInputElement>(null);
-  // The client's trips still in the warehouse, to hand them over from here too.
+  // The client's trips still in the warehouse, shown big under the ID: tick the ones paid now, then cash or card.
   const canGive = can(user, 'orders.manage');
-  const [giving, setGiving] = useState(false);
-  const stockCode = canGive && (lookup.state === 'found' || lookup.state === 'new') && /\d{3,}/.test(clientCode.trim().toUpperCase()) ? clientCode.trim().toUpperCase() : '';
-  const stock = useApi<{ code: string; items: Array<{ amount: number; payment_id: string | null; prepaid_at: string | null; noted_paid_at: string | null }> }>(
-    stockCode ? `/orders/client/${encodeURIComponent(stockCode)}` : null);
+  const stockCode = (lookup.state === 'found' || lookup.state === 'new') && /\d{3,}/.test(clientCode.trim().toUpperCase()) ? clientCode.trim().toUpperCase() : '';
+  const stock = useApi<{ code: string; items: StockOrder[] }>(stockCode ? `/orders/client/${encodeURIComponent(stockCode)}` : null);
   const stockItems = stock.data && stockCode ? stock.data.items : [];
-  const stockOwed = stockItems.filter((o) => !o.payment_id && !o.prepaid_at && !o.noted_paid_at);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [handOver, setHandOver] = useState(true);
+  const [issuingPaid, setIssuingPaid] = useState(false);
+  useEffect(() => setPicked(new Set()), [stockCode]);
+  const pickedOwed = stockItems.filter((o) => picked.has(o.id) && !isPaidOrder(o));
+  const pickedPaid = stockItems.filter((o) => picked.has(o.id) && isPaidOrder(o));
+  const pickMode = pickedOwed.length > 0;
+  const pickedSum = pickedOwed.reduce((n, o) => n + Number(o.amount), 0);
+  const togglePick = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const togglePickAll = (list: StockOrder[]) => setPicked((p) => {
+    const n = new Set(p); const all = list.every((o) => n.has(o.id));
+    for (const o of list) if (all) n.delete(o.id); else n.add(o.id);
+    return n;
+  });
+  // Ticked trips fill the sum, the trip count and their order numbers.
+  const pickKey = pickedOwed.map((o) => o.id).join(',');
+  useEffect(() => {
+    if (!pickKey) return;
+    amountAuto.current = true;
+    setAmountText(groupDigits(pickedSum));
+    setTrips(String(pickedOwed.length));
+    const nos = pickedOwed.map((o) => (o.order_no || '').replace(/\D/g, '')).map((n) => (/^\d{6}$/.test(n) ? n : ''));
+    setOrderNos(nos.slice(0, MAX_ORDER_NOS));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickKey]);
+  async function issuePaidOnly() {
+    setIssuingPaid(true);
+    try {
+      const r = await api<{ issued: number; sitePaid?: number; sitePayments?: number }>('/orders/issue', { method: 'POST', body: { ids: pickedPaid.map((o) => o.id) } });
+      toast({ tone: 'success', title: `${normalizedCode}: ${r.issued} ta reys mijozga berildi`,
+        description: r.sitePaid ? `laylak.top orqali toʻlangan ${r.sitePayments} tasi kassaga tushdi: ${money(r.sitePaid)} (karta)` : undefined });
+      setPicked(new Set());
+      stock.reload();
+      bump();
+    } catch (e) {
+      toast({ tone: 'error', title: 'Saqlanmadi', description: (e as Error).message });
+    } finally {
+      setIssuingPaid(false);
+    }
+  }
   useEffect(() => {
     if (prefill.client && window.location.hash.includes('client=')) window.history.replaceState(null, '', '#/kassa');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -181,6 +218,7 @@ export default function Kassa() {
   // An empty ID and sum are filled in from the orders; a sum typed by hand is left alone.
   useEffect(() => {
     if (!clientCode && orderClients.length === 1) setClientCode(orderClients[0]);
+    if (pickMode) return;
     if (amountAuto.current || !amountText) {
       amountAuto.current = owedSum > 0;
       setAmountText(owedSum ? groupDigits(owedSum) : '');
@@ -221,7 +259,7 @@ export default function Kassa() {
     if (!e.trips) {
       if (filledOrderNos.some((n) => !ORDER_NO_RE.test(n))) e.orderNos = 'Buyurtma raqami 6 ta raqamdan iborat boʻlsin';
       else if (new Set(filledOrderNos).size !== filledOrderNos.length) e.orderNos = 'Bir xil buyurtma raqami ikki marta yozilgan';
-      else if (orderNosRequired && filledOrderNos.length < tripCount) {
+      else if (orderNosRequired && !pickMode && filledOrderNos.length < tripCount) {
         e.orderNos = tripCount === 1 ? 'Buyurtma raqamini kiriting' : `${tripCount} ta buyurtma raqamini kiriting (${filledOrderNos.length} tasi yozilgan)`;
       }
     }
@@ -246,7 +284,7 @@ export default function Kassa() {
     setSaving(true);
     setFormError(null);
     try {
-      const { payment, telegram } = await api<{ payment: Payment; telegram?: 'queued' | 'off' }>('/payments', {
+      const { payment, telegram, handedOver, sitePaid } = await api<{ payment: Payment; telegram?: 'queued' | 'off'; handedOver?: number; sitePaid?: number }>('/payments', {
         method: 'POST',
         body: {
           clientCode: normalizedCode,
@@ -257,6 +295,8 @@ export default function Kassa() {
           note: note.trim(),
           trips: Number(trips),
           orderNos: filledOrderNos,
+          orderIds: pickedOwed.map((o) => o.id),
+          handOver: canGive && pickMode && handOver ? [...pickedOwed, ...pickedPaid].map((o) => o.id) : [],
           paidAt: customTime ? new Date(`${paidAtLocal}:00+05:00`).toISOString() : undefined,
           photos,
         },
@@ -267,9 +307,11 @@ export default function Kassa() {
       toast({ tone: 'success', title: 'Toʻlov saqlandi', description: mixed
         ? `${payment.client_code} · naqd ${money(cashPart)} + ${methodLabel(method).toLowerCase()} ${money(amount - cashPart)}`
         : `${payment.client_code} · ${money(payment.amount)} · ${methodLabel(payment.method)}` });
+      if (handedOver) toast({ tone: 'success', title: `${handedOver} ta reys mijozga berildi`, description: sitePaid ? `laylak.top orqali toʻlanganlari kassaga tushdi: ${money(sitePaid)} (karta)` : undefined });
       if (telegram === 'off') toast({ tone: 'error', title: photos.length ? 'Rasm adminga yuborilmadi' : 'Xabar adminga yuborilmadi', description: TELEGRAM_MISS[telegram] });
       setClientCode(''); setClientName(''); setAmountText(''); setCashText(''); setMixed(false); if (mixed) setMethod('cash'); setNote(''); setTrips('1'); setOrderNos(['']); setOrderInfo({}); amountAuto.current = false; setPhotos([]); setErrors({}); setCustomTime(false);
       setLookup({ state: 'idle' });
+      setPicked(new Set());
       bump();
       setTimeout(() => codeRef.current?.focus(), 50);
     } catch (e) {
@@ -333,25 +375,9 @@ export default function Kassa() {
                 <Input id="clientName" value={clientName} onChange={(e) => setClientName(e.target.value)} invalid={Boolean(errors.clientName)} placeholder="Ism familiya" className="h-11" />
               </Field>
             </div>
-            {stockItems.length > 0 && (
-              <div className="-mt-1 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface-2 px-3 py-2 text-[13px] anim-fade sm:-mt-2">
-                <Boxes className="size-4 shrink-0 text-ink-3" />
-                <span className="min-w-0 flex-1 text-ink-2">
-                  Omborda <b className="text-ink num">{stockItems.length} ta</b> reys
-                  {stockOwed.length > 0
-                    ? <> · <b className="text-warn num">{stockOwed.length} tasi toʻlanmagan ({money(stockOwed.reduce((n, o) => n + Number(o.amount), 0))})</b></>
-                    : <> · <span className="text-success">hammasi toʻlangan</span></>}
-                </span>
-                <Button size="sm" type="button" onClick={() => setGiving(true)}>Koʻrish va berish</Button>
-              </div>
-            )}
-            {canGive && (
-              <ClientOrders open={giving} initialCode={stockCode} onClose={() => setGiving(false)} onPay={(_code, nos) => {
-                setGiving(false);
-                if (!nos.length) return;
-                const list = nos.slice(0, MAX_ORDER_NOS);
-                setTrips(String(list.length)); setOrderNos(list);
-              }} />
+            {stockCode && (
+              <KassaTrips code={stockCode} items={stockItems} loading={stock.loading} picked={picked} onToggle={togglePick} onToggleAll={togglePickAll}
+                canIssue={canGive} handOver={handOver} onHandOver={setHandOver} onIssuePaidOnly={() => void issuePaidOnly()} issuing={issuingPaid} />
             )}
 
             <Field label="Toʻlov summasi" required htmlFor="amount" error={errors.amount}>
@@ -448,16 +474,19 @@ export default function Kassa() {
               </div>
             </Field>
 
-            <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-3 sm:grid-cols-[8rem_1fr] sm:gap-4">
-              <Field label="Reyslar soni" htmlFor="trips" error={errors.trips}>
-                <Input id="trips" inputMode="numeric" value={trips} onChange={(e) => setTrips(e.target.value.replace(/\D/g, '').slice(0, 3))} invalid={Boolean(errors.trips)} className="num" />
-              </Field>
+            {/* Trips ticked in the list above carry their own count and order numbers, so these boxes are not shown then. */}
+            <div className={cx('grid gap-3 sm:gap-4', !pickMode && 'grid-cols-[5.5rem_minmax(0,1fr)] sm:grid-cols-[8rem_1fr]')}>
+              {!pickMode && (
+                <Field label="Reyslar soni" htmlFor="trips" error={errors.trips}>
+                  <Input id="trips" inputMode="numeric" value={trips} onChange={(e) => setTrips(e.target.value.replace(/\D/g, '').slice(0, 3))} invalid={Boolean(errors.trips)} className="num" />
+                </Field>
+              )}
               <Field label="Izoh" htmlFor="note" error={errors.note} hint="Ixtiyoriy">
                 <Textarea id="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Masalan: 3 ta posilka" rows={2} invalid={Boolean(errors.note)} />
               </Field>
             </div>
 
-            {boxCount > 0 && (
+            {boxCount > 0 && !pickMode && (
               <Field label={boxCount === 1 ? 'Buyurtma raqami' : `Buyurtma raqamlari · ${boxCount} ta`} required={orderNosRequired} error={errors.orderNos}
                 hint={orderNosRequired ? 'Har bir reys uchun 6 xonali buyurtma raqami. Hammasi yozilmasa toʻlov saqlanmaydi'
                   : 'Ixtiyoriy. Har bir reys uchun 6 xonali buyurtma raqami'}>
@@ -583,6 +612,7 @@ export default function Kassa() {
           <Row k="Mijoz ismi" v={clientName.trim() || '—'} />
           <Row k="Reyslar soni" v={trips} />
           {filledOrderNos.length > 0 && <Row k="Buyurtma №" v={filledOrderNos.join(', ')} />}
+          {pickMode && canGive && handOver && <Row k="Mijozga beriladi" v={`${pickedOwed.length + pickedPaid.length} ta reys`} />}
           <Row k="Sana va vaqt" v={customTime ? dateTime(new Date(`${paidAtLocal}:00+05:00`).toISOString()) : 'Hozir'} />
           <Row k="Ishchi" v={user.full_name} />
           {note.trim() && <Row k="Izoh" v={note.trim()} />}

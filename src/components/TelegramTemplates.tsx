@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { monthFileName } from '../lib/fileMonth';
-import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, HandCoins, Image as ImageIcon, LogIn, LogOut, PencilLine, Receipt, RotateCcw, Save, Send, Trash2, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
+import { BarChart3, Bell, CalendarRange, BellOff, Check, FileSpreadsheet, HandCoins, Image as ImageIcon, LogIn, LogOut, PencilLine, Receipt, RotateCcw, Save, Send, Trash2, Truck, Undo2, User, Users, Wallet, X, Zap } from 'lucide-react';
 import { api } from '../lib/api';
 import { EXPENSE_CATEGORIES } from '../lib/expenses';
 import { useApi } from '../lib/live';
@@ -11,7 +11,7 @@ import {
 import { Alert, Button, Card, ErrorState, useToast } from './ui';
 
 const ICONS: Record<TemplateKey, typeof Wallet> = {
-  payment: Wallet, expense: HandCoins, paymentEdit: PencilLine, paymentVoid: Undo2, expenseEdit: PencilLine, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange,
+  payment: Wallet, expense: HandCoins, paymentEdit: PencilLine, paymentVoid: Undo2, expenseEdit: PencilLine, expenseVoid: Receipt, orderDelete: Trash2, checkIn: LogIn, checkOut: LogOut, dailyReport: BarChart3, monthlyReport: CalendarRange, tripSchedule: Truck,
 };
 const LOG_TITLES: Record<string, string> = { ...Object.fromEntries(TEMPLATES.map((t) => [t.key, t.title])), test: 'Sinov xabari', other: 'Xabar' };
 

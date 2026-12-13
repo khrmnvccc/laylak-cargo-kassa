@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { CalendarRange, Clock, Send, UserMinus } from 'lucide-react';
+import { CalendarRange, Clock, Plus, Send, Trash2, UserMinus, X } from 'lucide-react';
 import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } from '../lib/reportTime';
 import { api } from '../lib/api';
 import { addDays, formatDate, todayTashkent } from '../lib/format';
 import { useAuth } from '../lib/auth';
 import { useApi } from '../lib/live';
-import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, Input, PageHeader, useToast } from '../components/ui';
+import { Alert, Badge, Button, Card, CardHeader, ErrorState, Field, Input, PageHeader, Segmented, useToast } from '../components/ui';
 import { DatePicker, DateTimePicker, MonthPicker, TimePicker, monthName } from '../components/Pickers';
 import TelegramTemplates, { type LinkedPerson } from '../components/TelegramTemplates';
 import Broadcasts from '../components/Broadcasts';
@@ -49,6 +49,7 @@ export default function Messages({ params }: { params?: URLSearchParams }) {
         {shown === 'connect' && <TelegramCard tg={tg} ready={ready} loadError={error} setOverride={setOverride} />}
         {shown === 'connect' && tg?.connected && <PeopleCard items={people.data?.items} notLinked={people.data?.notLinked ?? 0} />}
         {shown === 'notify' && tg?.connected && user.role === 'owner' && <ReportCard reportTime={tg.reportTime ?? DEFAULT_REPORT_TIME} setOverride={setOverride} />}
+        {shown === 'notify' && tg?.connected && <TripScheduleCard />}
         {shown === 'notify' && tg?.connected && user.role === 'owner' && <MonthlyCard />}
         {shown === 'notify' && tg?.connected && (
           <TelegramTemplates personalName={tg.chatName} people={people.data?.items ?? []}
@@ -402,6 +403,112 @@ function TelegramCard({ tg, ready, loadError, setOverride }: {
           {error && <Alert>{error}</Alert>}
         </div>
       )}
+    </Card>
+  );
+}
+
+/**
+ * Reyslar jadvali: which trip left when and when it comes. The owner (or whoever runs Xabarlar) keeps it here,
+ * and every morning at its time the list goes to Telegram by itself, like the pinned message did.
+ */
+interface TripRow { id: string; transport: 'Avto' | 'Avia'; sent: string; arrive: string | null; arrived: boolean }
+interface TripPlan { rows: TripRow[]; time: string; enabled: boolean; lines: string[]; sentAt: string | null }
+const newTrip = (transport: 'Avto' | 'Avia' = 'Avto'): TripRow => ({ id: `n${Date.now()}${Math.random().toString(36).slice(2, 6)}`, transport, sent: todayTashkent(), arrive: null, arrived: false });
+
+function TripScheduleCard() {
+  const toast = useToast();
+  const { data, error, reload } = useApi<TripPlan>('/trips/schedule');
+  const [rows, setRows] = useState<TripRow[] | null>(null);
+  const [time, setTime] = useState<string | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState<'save' | 'send' | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const list = rows ?? data?.rows ?? [];
+  const at = time ?? data?.time ?? '09:00';
+  const on = enabled ?? data?.enabled ?? true;
+  const dirty = rows !== null || time !== null || enabled !== null;
+  const set = (id: string, patch: Partial<TripRow>) => setRows(list.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const ddmm = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
+  const preview = [...list].sort((a, b) => (a.transport === b.transport ? a.sent.localeCompare(b.sent) : a.transport === 'Avto' ? -1 : 1))
+    .map((r) => `${r.transport} ${ddmm(r.sent)} - ${r.arrived ? 'keldi ✅' : r.arrive ? `kelish kuni ${ddmm(r.arrive)}` : 'kelish kuni aniq emas'}`);
+
+  async function save() {
+    setBusy('save'); setProblem(null);
+    try {
+      await api('/trips/schedule', { method: 'PUT', body: { rows: list, time: at, enabled: on } });
+      setRows(null); setTime(null); setEnabled(null); reload();
+      toast({ tone: 'success', title: 'Reyslar jadvali saqlandi', description: on ? `Har kuni ${at} da Telegramga boradi` : 'Oʻzi yuborilmaydi (oʻchirilgan)' });
+    } catch (e) { setProblem((e as Error).message); } finally { setBusy(null); }
+  }
+  async function sendNow() {
+    setBusy('send'); setProblem(null);
+    try {
+      if (dirty) await api('/trips/schedule', { method: 'PUT', body: { rows: list, time: at, enabled: on } });
+      setRows(null); setTime(null); setEnabled(null);
+      await api('/trips/schedule/send', { method: 'POST' });
+      reload();
+      toast({ tone: 'success', title: 'Reyslar jadvali Telegramga yuborildi' });
+    } catch (e) { setProblem((e as Error).message); } finally { setBusy(null); }
+  }
+
+  if (error) return <Card><ErrorState message={error} /></Card>;
+  return (
+    <Card>
+      <CardHeader title="Reyslar jadvali" subtitle="Qaysi reys qachon ketgan va qachon keladi. Har kuni ertalab shu roʻyxat Telegramga oʻzi boradi; kimga borishini pastda, “Reyslar jadvali” xabarida belgilaysiz"
+        action={<Badge tone={on ? 'success' : 'neutral'}><Clock className="size-3.5" />{on ? at : 'oʻchiq'}</Badge>} />
+      <div className="space-y-2">
+        {list.length === 0 && <p className="rounded-lg bg-surface-2 px-3 py-3 text-sm text-ink-3">Hali reys yoʻq. “Reys qoʻshish” ni bosing.</p>}
+        {list.map((r) => (
+          <div key={r.id} className={`space-y-2 rounded-xl border border-line p-2.5 ${r.arrived ? 'bg-success-soft' : ''}`}>
+            <div className="flex items-center gap-3">
+              <Segmented value={r.transport} onChange={(v) => set(r.id, { transport: v })} options={[{ value: 'Avto', label: 'Avto' }, { value: 'Avia', label: 'Avia' }]} />
+              <label className="flex cursor-pointer items-center gap-1.5 text-sm font-medium text-ink">
+                <input type="checkbox" className="size-4 accent-[var(--success)]" checked={r.arrived} onChange={(e) => set(r.id, { arrived: e.target.checked })} />Keldi
+              </label>
+              <button type="button" className="ml-auto grid size-9 place-items-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-danger" aria-label="Reysni oʻchirish"
+                onClick={() => setRows(list.filter((x) => x.id !== r.id))}><Trash2 className="size-4" /></button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="min-w-0">
+                <span className="mb-1 block text-xs text-ink-3">Ketgan kuni</span>
+                <DatePicker value={r.sent} onChange={(sent) => set(r.id, { sent })} className="w-full" />
+              </div>
+              <div className="min-w-0">
+                <span className="mb-1 flex items-center justify-between text-xs text-ink-3">Kelish kuni
+                  {r.arrive && <button type="button" className="inline-flex items-center gap-0.5 hover:text-ink" onClick={() => set(r.id, { arrive: null })}><X className="size-3" />aniq emas</button>}
+                </span>
+                <DatePicker value={r.arrive || ''} min={r.sent} placeholder="Aniq emas" onChange={(arrive) => set(r.id, { arrive })} className="w-full" />
+              </div>
+            </div>
+          </div>
+        ))}
+        <div className="flex flex-wrap gap-2">
+          <Button icon={<Plus className="size-4" />} onClick={() => setRows([...list, newTrip('Avto')])}>Avto reys</Button>
+          <Button icon={<Plus className="size-4" />} onClick={() => setRows([...list, newTrip('Avia')])}>Avia reys</Button>
+        </div>
+      </div>
+
+      {preview.length > 0 && (
+        <div className="mt-4 rounded-xl bg-surface-2 px-4 py-3">
+          <div className="mb-1 text-xs font-medium text-ink-3">Telegramda shunday boradi</div>
+          <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-ink">{preview.join('\n')}</pre>
+        </div>
+      )}
+
+      <div className="mt-4 flex flex-wrap items-end gap-3 text-sm">
+        <Field label="Har kuni" htmlFor="trip-time" hint="Toshkent vaqti">
+          <TimePicker id="trip-time" value={at} onChange={setTime} className="w-32" />
+        </Field>
+        <label className="mb-7 flex cursor-pointer items-center gap-2 font-medium text-ink">
+          <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={on} onChange={(e) => setEnabled(e.target.checked)} />Oʻzi yuborilsin
+        </label>
+        <div className="mb-[1.6rem] flex flex-wrap gap-2">
+          <Button loading={busy === 'save'} disabled={!dirty} onClick={() => void save()}>Saqlash</Button>
+          <Button variant="primary" icon={<Send className="size-4" />} loading={busy === 'send'} disabled={!list.length} onClick={() => void sendNow()}>Hozir yuborish</Button>
+        </div>
+      </div>
+      {data?.sentAt && <p className="text-xs text-ink-3">Oxirgi marta oʻzi yuborilgan: {new Date(data.sentAt).toLocaleString('uz-UZ', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>}
+      {problem && <div className="mt-3"><Alert>{problem}</Alert></div>}
     </Card>
   );
 }

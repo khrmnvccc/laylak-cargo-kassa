@@ -1,7 +1,7 @@
 // Telegram message texts the owner can change on the Sozlamalar page. Shared by the server (to send)
 // and the browser (to show how a message will look), so both render a text the same way.
 
-export type TemplateKey = 'payment' | 'expense' | 'paymentEdit' | 'paymentVoid' | 'expenseEdit' | 'expenseVoid' | 'orderDelete' | 'checkIn' | 'checkOut' | 'dailyReport' | 'monthlyReport';
+export type TemplateKey = 'payment' | 'expense' | 'paymentEdit' | 'paymentVoid' | 'expenseEdit' | 'expenseVoid' | 'orderDelete' | 'checkIn' | 'checkOut' | 'dailyReport' | 'monthlyReport' | 'tripSchedule';
 
 /** Where a message belongs in the list: A money in, B money out, C fixes or undoes something, D attendance, E reports. */
 export type TemplateGroup = 'kirim' | 'chiqim' | 'bekor' | 'davomat' | 'hisobot';
@@ -160,6 +160,15 @@ export const TEMPLATES: TemplateDef[] = [
     ],
     text: '🗓 *Laylak Cargo · {{oy}} yakuni*\n{{davr}}\n\n💰 Umumiy tushum: *{{jami}}* ({{soni}} ta toʻlov)\n{{turlar}}\n{{filiallar}}\n\n💸 Jami rasxod: *{{rasxod}}*\n\n💵 *Naqd: {{rasxod_naqd}}*\n{{rasxod_naqd_royxat}}\n\n💳 *Karta: {{rasxod_karta}}*\n{{rasxod_karta_royxat}}\n\n📈 Tushum − rasxod: *{{farq}}*\n🏦 Kassada qoldi: naqd {{qoldiq_naqd}}, karta {{qoldiq_karta}}',
   },
+  {
+    key: 'tripSchedule', group: 'hisobot', groupChat: true, title: 'Reyslar jadvali', hint: 'Har kuni ertalab (Xabarlar → Reyslar jadvali)',
+    vars: [
+      { name: 'sana', label: 'Sana', sample: '14-dekabr, 2026' },
+      { name: 'reyslar', label: 'Reyslar', sample: 'Avto 18.11 - keldi ✅\nAvto 22.11 - kelish kuni 14.12\nAvto 26.11 - kelish kuni 17.12\nAvia 08.12 - kelish kuni 13.12' },
+      { name: 'bugun', label: 'Bugun keladiganlar', sample: 'Avto 22.11' },
+    ],
+    text: '🚚 *Reyslar · {{sana}}*\n\n{{reyslar}}\n\n📦 Bugun keladi: {{bugun}}',
+  },
 ];
 
 /**
@@ -181,7 +190,7 @@ export function pushTargets(chats: TemplateChats | undefined, staffAllowed: bool
 }
 
 /** Messages a staff member may be given; the evening report carries the backup, so it stays with the owner. */
-export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'expense', 'paymentEdit', 'paymentVoid', 'expenseEdit', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport'];
+export const STAFF_TEMPLATES: TemplateKey[] = ['payment', 'expense', 'paymentEdit', 'paymentVoid', 'expenseEdit', 'expenseVoid', 'orderDelete', 'checkIn', 'checkOut', 'monthlyReport', 'tripSchedule'];
 
 /** The evening report carries the Excel files and the backup, so it only ever goes to the owner. */
 export const OWNER_ONLY_TEMPLATES: TemplateKey[] = ['dailyReport'];

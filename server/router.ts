@@ -29,7 +29,7 @@ import { dropSubscription, pushTo, saveSubscription, vapid } from './push.js';
 import { checkArrival, clearDraft, createTrip, getDeliverySettings, getDraft, handleBotButton, handleBotMessage, handleLiveLocation, loadTrips, readPlace, saveDeliverySettings, setBotHook, startPoint, tripMessage } from './delivery.js';
 import { MAX_FEE, MAX_LABEL, MAX_STOPS } from '../src/lib/delivery.js';
 import { gzipSync } from 'node:zlib';
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { EXPENSE_LABELS } from '../src/lib/excelSheets.js';
 import { MAX_TEMPLATE_LENGTH, OWNER_ONLY_TEMPLATES, STAFF_TEMPLATES, TEMPLATE_BY_KEY, renderTemplate, sampleValues, type TemplateChats, type TemplateKey } from '../src/lib/tgTemplates.js';
 import { DEFAULT_REPORT_TIME, REPORT_TIME, REPORT_TIME_MAX, REPORT_TIME_MIN } from '../src/lib/reportTime.js';
@@ -389,7 +389,14 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
   if (!photos.length) { if (entry.photoRequired) errors.photos = 'Buyurtmalar rasmini yuklang'; }
   else if (photos.some((p: Buffer | null) => !p)) errors.photos = 'Rasm ochilmadi yoki juda katta. Boshqa rasm tanlang';
   // One six-digit order number (Buyurtma №) for each trip. Whether they are required is a switch in Sozlamalar.
-  const orders = checkOrderNos(b.orderNos, trips, entry.orderNosRequired);
+  // Ticked in "Toʻlov kiritish" from the client's trips in the warehouse: orderIds are paid by this payment
+  // (also those without a six-digit number); handOver are marked handed over with it, the money coming in
+  // the day the client takes them (a laylak.top-paid one gets its card payment now, see paySiteOrdersOnIssue).
+  const uuids = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((id): id is string => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)))] : []).slice(0, 200);
+  const orderIds = uuids(b.orderIds);
+  const handOver = ctx.user!.permissions.includes('orders.manage') ? uuids(b.handOver) : [];
+  // Trips ticked from the warehouse list are tied by the orders themselves, so their numbers are not required.
+  const orders = checkOrderNos(b.orderNos, trips, entry.orderNosRequired && !orderIds.length);
   if (orders.error && !errors.trips) errors.orderNos = orders.error;
   const orderNos = orders.orderNos;
 
@@ -406,6 +413,8 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
   }
 
   const branchId = ctx.branch();
+  let sitePaid: Array<{ amount: number }> = [];
+  let handedOver = 0;
   const payment = await transaction(async (db) => {
     await db.query(
       `INSERT INTO clients (code, full_name) VALUES ($1, NULLIF($2, ''))
@@ -441,6 +450,25 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
         if (owed.length) await db.query(`UPDATE orders SET payment_id = $1, updated_at = NOW() WHERE id = ANY($2::uuid[])`, [inserted.rows[0].id, owed]);
       }
     }
+    if (orderIds.length) {
+      const owed = (await db.query(
+        `SELECT o.id, o.client_code FROM orders o
+          WHERE o.id = ANY($1::uuid[]) AND o.deleted_at IS NULL AND o.prepaid_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)
+          FOR UPDATE OF o`, [orderIds],
+      )).rows.filter((o: any) => clientCodeOf(o.client_code) === clientCodeOf(clientCode)).map((o: any) => o.id);
+      if (owed.length) await db.query(`UPDATE orders SET payment_id = $1, updated_at = NOW() WHERE id = ANY($2::uuid[])`, [ids[0], owed]);
+    }
+    if (handOver.length) {
+      const rows = (await db.query(
+        `UPDATE orders SET issued_at = COALESCE($4::timestamptz, NOW()), issued_by_name = $2, updated_at = NOW()
+          WHERE id = ANY($1) AND deleted_at IS NULL AND issued_at IS NULL AND ${inBranch('branch_id', 3)} RETURNING id, scan_code, client_code`,
+        [handOver, ctx.user!.full_name, ctx.view, paidAt],
+      )).rows.filter((o: any) => clientCodeOf(o.client_code) === clientCodeOf(clientCode));
+      for (const r of rows) await audit(db, ctx.user, 'order_issue', 'order', r.id, { scanCode: r.scan_code, payment: ids[0] });
+      sitePaid = await paySiteOrdersOnIssue(db, ctx.user, rows.map((r: any) => r.id));
+      handedOver = rows.length;
+    }
     const full = await db.query(
       `SELECT ${PAYMENT_COLUMNS} FROM payments p LEFT JOIN clients c ON c.code = p.client_code WHERE p.id = ANY($1::uuid[]) ORDER BY p.method = 'cash' DESC`,
       [ids],
@@ -455,7 +483,8 @@ route('POST', '/payments', 'payments.create', async (ctx) => {
       ...(orderNos.length ? [`📦 Buyurtma №: ${orderNos.join(', ')}`] : []),
     ],
   }), photos.length ? photos as Buffer[] : null, payment[0].id));
-  return { status: 201, body: { payment: payment[0], payments: payment, telegram } };
+  return { status: 201, body: { payment: payment[0], payments: payment, telegram, handedOver,
+    sitePaid: sitePaid.reduce((n, p) => n + p.amount, 0), sitePayments: sitePaid.length } };
 });
 
 /**
@@ -548,18 +577,33 @@ route('GET', '/orders/stats', 'orders.manage', async (ctx) => {
     `SELECT COUNT(*) FILTER (WHERE o.issued_at IS NULL)::int AS stock,
             COUNT(*) FILTER (WHERE ${UNPAID_SQL})::int AS unpaid,
             COALESCE(SUM(o.amount) FILTER (WHERE ${UNPAID_SQL}), 0)::bigint AS unpaid_amount,
-            COUNT(*) FILTER (WHERE o.received_at = $1::date)::int AS today
+            COUNT(*) FILTER (WHERE o.received_at = $1::date)::int AS today,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND ${UNPAID_SQL})::int AS stock_unpaid,
+            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND ${UNPAID_SQL}), 0)::bigint AS stock_unpaid_amount,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND NOT ${UNPAID_SQL})::int AS stock_paid,
+            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND NOT ${UNPAID_SQL}), 0)::bigint AS stock_paid_amount,
+            COUNT(*) FILTER (WHERE o.issued_at IS NULL AND (p.id IS NULL OR p.voided_at IS NOT NULL) AND o.prepaid_at IS NOT NULL AND o.prepaid_by_name = $3)::int AS site_paid,
+            COALESCE(SUM(o.amount) FILTER (WHERE o.issued_at IS NULL AND (p.id IS NULL OR p.voided_at IS NOT NULL) AND o.prepaid_at IS NOT NULL AND o.prepaid_by_name = $3), 0)::bigint AS site_paid_amount
        FROM ${ORDER_FROM} WHERE o.deleted_at IS NULL AND ${inBranch('o.branch_id', 2)}`,
-    [todayTashkent(), ctx.view],
+    [todayTashkent(), ctx.view, LAYLAK_NAME],
   );
   const r = rows[0];
-  return { stock: r.stock, unpaid: r.unpaid, unpaidAmount: Number(r.unpaid_amount), today: r.today };
+  // Each list of Buyurtmalar: in the warehouse and owed, in the warehouse and paid (laylak.top among them).
+  return {
+    stock: r.stock, unpaid: r.unpaid, unpaidAmount: Number(r.unpaid_amount), today: r.today,
+    stockUnpaid: r.stock_unpaid, stockUnpaidAmount: Number(r.stock_unpaid_amount),
+    stockPaid: r.stock_paid, stockPaidAmount: Number(r.stock_paid_amount),
+    sitePaid: r.site_paid, sitePaidAmount: Number(r.site_paid_amount),
+  };
 });
 
 // "Mijozga berish": one client's orders still in the warehouse, owed and paid, to hand over together.
 // "SSS-106457", "106457" and "sss 106457" are one client, as in the kassa (clientCodeOf). An order whose
 // number is written on a live kassa payment counts as paid even when the payment is not linked to it.
-route('GET', '/orders/client/:code', 'orders.manage', async (ctx) => {
+// Also for whoever takes payments: "Toʻlov kiritish" shows the client's trips to tick.
+route('GET', '/orders/client/:code', 'user', async (ctx) => {
+  const perms = ctx.user!.permissions;
+  if (!perms.includes('orders.manage') && !perms.includes('payments.create')) throw new HttpError(403, 'Sizda bu amal uchun ruxsat yoʻq');
   const code = clientCodeOf(ctx.params.code);
   if (!/\d{3,}/.test(code)) throw new HttpError(400, 'Mijoz ID raqamini kiriting');
   const items = await query<Record<string, any>>(
@@ -3085,6 +3129,107 @@ route('PUT', '/telegram/monthly-date', 'owner', async (ctx) => {
   return monthlyPlanView(month, dates, zero);
 });
 
+// Reyslar jadvali: the owner keeps the list of trips (Avto/Avia, the day each left, the day it comes) here
+// instead of a pinned Telegram message, and every morning at its time the list goes out by itself.
+interface TripRow { id: string; transport: 'Avto' | 'Avia'; sent: string; arrive: string | null; arrived: boolean }
+interface TripSchedule { rows: TripRow[]; time: string; enabled: boolean }
+const TRIP_TIME_DEFAULT = '09:00';
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+async function tripSchedule(): Promise<TripSchedule> {
+  const v = (await query<{ value: any }>(`SELECT value FROM app_meta WHERE key = 'trip_schedule'`))[0]?.value || {};
+  return { rows: Array.isArray(v.rows) ? v.rows : [], time: TIME_RE.test(v.time) ? v.time : TRIP_TIME_DEFAULT, enabled: v.enabled !== false };
+}
+const ddmm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
+/** Avto first, then Avia, each by the day it left: "Avto 22.11 - kelish kuni 14.12". */
+function tripLines(rows: TripRow[]) {
+  const sorted = [...rows].sort((a, b) => (a.transport === b.transport ? a.sent.localeCompare(b.sent) : a.transport === 'Avto' ? -1 : 1));
+  return sorted.map((r) => `${r.transport} ${ddmm(r.sent)} - ${r.arrived ? 'keldi ✅' : r.arrive ? `kelish kuni ${ddmm(r.arrive)}` : 'kelish kuni aniq emas'}`);
+}
+async function tripScheduleText(): Promise<string | null> {
+  const { rows } = await tripSchedule();
+  if (!rows.length) return null;
+  const today = todayTashkent();
+  const todays = rows.filter((r) => !r.arrived && r.arrive === today).map((r) => `${r.transport} ${ddmm(r.sent)}`);
+  return messageText('tripSchedule', { sana: dayLabel(today), reyslar: tripLines(rows).join('\n'), bugun: todays.join(', ') || null });
+}
+async function sendTripSchedule(): Promise<'sent' | 'off' | 'empty' | 'nobody'> {
+  if (!(await getTelegram())?.chatId) throw new HttpError(400, 'Telegram ulanmagan');
+  if (!(await tripSchedule()).rows.length) return 'empty';
+  const text = await tripScheduleText();
+  if (!text) return 'off';
+  return (await sendReport(text, 'tripSchedule')) ? 'sent' : 'nobody';
+}
+/** Once a day after its time (Tashkent), from the clock (/cron/daily, every 5 minutes around 9:00) and from requests. */
+async function deliverTripSchedule(): Promise<{ sent: boolean; reason?: string }> {
+  const plan = await tripSchedule();
+  if (!plan.enabled || !plan.rows.length) return { sent: false, reason: 'off' };
+  const now = tashkentNowLocal();
+  const day = now.slice(0, 10);
+  if (now.slice(11, 16) < plan.time) return { sent: false, reason: 'early' };
+  // Not hours late: a morning list that comes in the evening is of no use.
+  const [h, m] = plan.time.split(':').map(Number);
+  const lateBy = (Number(now.slice(11, 13)) * 60 + Number(now.slice(14, 16))) - (h * 60 + m);
+  if (lateBy > 180) return { sent: false, reason: 'missed' };
+  if (tripSentOn === day) return { sent: false, reason: 'already-sent' };
+  const claimed = await query(
+    `INSERT INTO app_meta (key, value) VALUES ('trip_schedule_sent', $1::jsonb)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+      WHERE app_meta.value->>'day' IS DISTINCT FROM $2 RETURNING key`,
+    [JSON.stringify({ day }), day],
+  );
+  tripSentOn = day;
+  if (!claimed.length) return { sent: false, reason: 'already-sent' };
+  try {
+    const r = await sendTripSchedule();
+    return r === 'sent' ? { sent: true } : { sent: false, reason: r };
+  } catch (error) {
+    tripSentOn = null;
+    await query(`DELETE FROM app_meta WHERE key = 'trip_schedule_sent'`);
+    if (error instanceof HttpError && error.status === 400) return { sent: false, reason: 'not-connected' };
+    throw error;
+  }
+}
+let tripSentOn: string | null = null;
+
+route('GET', '/trips/schedule', 'messages.manage', async () => {
+  const plan = await tripSchedule();
+  const sent = (await query<{ value: any; updated_at: string }>(`SELECT value, updated_at FROM app_meta WHERE key = 'trip_schedule_sent'`))[0];
+  return { ...plan, lines: tripLines(plan.rows), sentAt: sent?.updated_at ?? null };
+});
+
+route('PUT', '/trips/schedule', 'messages.manage', async (ctx) => {
+  const b = ctx.body || {};
+  const raw = Array.isArray(b.rows) ? b.rows.slice(0, 60) : [];
+  const rows: TripRow[] = [];
+  for (const r of raw) {
+    const transport = r?.transport === 'Avia' ? 'Avia' : r?.transport === 'Avto' ? 'Avto' : null;
+    const sent = String(r?.sent ?? '');
+    const arrive = r?.arrive ? String(r.arrive) : null;
+    if (!transport) throw new HttpError(400, 'Avto yoki Avia ni tanlang');
+    if (!DATE_RE.test(sent)) throw new HttpError(400, 'Reys ketgan kunni kiriting');
+    if (arrive && !DATE_RE.test(arrive)) throw new HttpError(400, 'Kelish kuni notoʻgʻri');
+    if (arrive && arrive < sent) throw new HttpError(400, `${transport} ${ddmm(sent)}: kelish kuni ketgan kundan oldin boʻlmaydi`);
+    rows.push({ id: typeof r?.id === 'string' && /^[\w-]{1,40}$/.test(r.id) ? r.id : randomUUID(), transport, sent, arrive, arrived: r?.arrived === true });
+  }
+  const old = await tripSchedule();
+  const time = b.time === undefined ? old.time : String(b.time);
+  if (!TIME_RE.test(time)) throw new HttpError(400, 'Vaqtni toʻgʻri kiriting');
+  const plan: TripSchedule = { rows, time, enabled: b.enabled === undefined ? old.enabled : b.enabled !== false };
+  await query(`INSERT INTO app_meta (key, value) VALUES ('trip_schedule', $1::jsonb)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [JSON.stringify(plan)]);
+  await audit(null, ctx.user, 'trip_schedule_save', 'telegram', null, { rows: rows.length, time, enabled: plan.enabled });
+  return { ...plan, lines: tripLines(rows) };
+});
+
+route('POST', '/trips/schedule/send', 'messages.manage', async (ctx) => {
+  const r = await sendTripSchedule();
+  if (r === 'empty') throw new HttpError(400, 'Jadvalda reys yoʻq');
+  if (r === 'off') throw new HttpError(400, 'Reyslar jadvali xabari oʻchirilgan. Pastdagi roʻyxatda uni yoqing');
+  if (r === 'nobody') throw new HttpError(400, 'Reyslar jadvali hech kimga belgilanmagan. Pastda “Qayerga boradi” ni tanlang');
+  await audit(null, ctx.user, 'trip_schedule_send', 'telegram', null, {});
+  return { ok: true };
+});
+
 // "Hozir yuborish": the owner sends a month's report whenever they like (this month so far, or an earlier one).
 route('POST', '/telegram/send-monthly', 'owner', async (ctx) => {
   const today = todayTashkent();
@@ -3701,6 +3846,7 @@ async function dailyReportDue() {
   if (!(await getTelegram())?.chatId) return;
   await deliverDailyReport().catch((error) => console.error('Evening report failed', error));
   await deliverMonthlyReport();
+  await deliverTripSchedule().catch((error) => console.error('Trip schedule failed', error));
 }
 
 // When the evening report comes: the owner picks the time (Tashkent), between REPORT_TIME_MIN and REPORT_TIME_MAX.
@@ -3899,5 +4045,6 @@ route('GET', '/cron/daily', 'public', async (ctx) => {
   await deliverDue(true).catch((error) => console.error('Broadcast delivery failed', error));
   const laylak = await laylakDue().catch((error) => { console.error('laylak.top sync failed', error); return null; });
   const monthly = await deliverMonthlyReport().catch((error) => { console.error('Monthly report failed', error); return { sent: false, reason: 'error' }; });
-  return { ...(await deliverDailyReport()), monthly, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added } : null };
+  const trips = await deliverTripSchedule().catch((error) => { console.error('Trip schedule failed', error); return { sent: false, reason: 'error' }; });
+  return { ...(await deliverDailyReport()), monthly, trips, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added } : null };
 });
