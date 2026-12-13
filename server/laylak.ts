@@ -435,6 +435,18 @@ export async function fetchSiteOrders(opts: { probe?: boolean; knownStale?: stri
           if (!o.clientName && typeof r.clientName === 'string' && r.clientName && !/^laylak/i.test(r.clientName)) o.clientName = r.clientName.slice(0, 80);
         }
       }
+      // The page's data carries more orders than its list (other tabs, counters): on the owed and "Turib qolgan"
+      // pages only the orders the page's own table shows are taken.
+      if ((unpaidTab || mixed) && body?.rows?.length) {
+        const shown = new Set(body.rows.map((r: any) => String(r.orderNo)));
+        const kept = { orders: got.orders.filter((o) => shown.has(o.orderNo)), unpaid: got.unpaid.filter((o) => shown.has(o.orderNo)) };
+        // A table order the data did not give is taken from the table itself.
+        const have = new Set([...kept.orders, ...kept.unpaid].map((o) => o.orderNo));
+        const fromRows = paidOrdersIn({ rows: body.rows }, false, true);
+        kept.orders.push(...fromRows.orders.filter((o) => !have.has(o.orderNo)));
+        kept.unpaid.push(...fromRows.unpaid.filter((o) => !have.has(o.orderNo)));
+        got = { ...got, ...kept };
+      }
       // A page the panel gives again (it ignores the page number) is not counted twice.
       const again = (o: PaidOrder) => seenHere.has(o.orderNo);
       got = { ...got, orders: got.orders.filter((o) => !again(o)), unpaid: got.unpaid.filter((o) => !again(o)) };
