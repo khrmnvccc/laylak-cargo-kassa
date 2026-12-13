@@ -6,7 +6,7 @@ import { useApi, useLive } from '../lib/live';
 import { dateTime, money } from '../lib/format';
 import { Button, Modal, Segmented, useToast } from './ui';
 
-interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number }
+interface Status { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number }
 interface Info {
   settings: { enabled: boolean };
   configured: boolean;
@@ -35,7 +35,11 @@ export function LaylakSync() {
     setRunning(true);
     try {
       const { status } = await api<{ status: Status }>('/laylak/run', { method: 'POST' });
-      if (status.ok) toast({ tone: 'success', title: status.marked + status.added ? `${status.marked + status.added} ta buyurtma toʻlangan boʻldi` : 'Yangi toʻlangan buyurtma yoʻq' });
+      if (status.ok) {
+        const paid = status.marked + status.added;
+        const owed = status.owedAdded || 0;
+        toast({ tone: 'success', title: [paid ? `${paid} ta toʻlangan boʻldi` : '', owed ? `${owed} ta toʻlanmagan qoʻshildi` : ''].filter(Boolean).join(', ') || 'Yangi buyurtma yoʻq' });
+      }
       else toast({ tone: 'error', title: 'laylak.top javob bermadi', description: status.error });
       bump();
     } catch (e) {
@@ -61,7 +65,7 @@ export function LaylakSync() {
   const line = !linked ? 'ulanmagan' : !d.settings.enabled ? 'oʻchirilgan'
     : !s ? 'har 10 daqiqada tekshiriladi'
     : !s.ok ? `xato · ${dateTime(s.at)}`
-    : `${dateTime(s.at)} tekshirildi${s.marked + s.added ? ` · ${s.marked + s.added} ta toʻlangan boʻldi` : ''}`;
+    : `${dateTime(s.at)} tekshirildi${s.marked + s.added ? ` · ${s.marked + s.added} ta toʻlangan boʻldi` : ''}${s.owedAdded ? ` · ${s.owedAdded} ta toʻlanmagan qoʻshildi` : ''}`;
 
   return (
     <>
@@ -73,7 +77,7 @@ export function LaylakSync() {
       </button>
 
       <Modal open={open} onClose={() => setOpen(false)} title="laylak.top" size="sm"
-        description="Saytda toʻlangan buyurtmalar har 10 daqiqada shu yerda “Toʻlangan” boʻladi. Pul kassaga tovar berilganda (karta boʻlib) tushadi."
+        description="Har 10 daqiqada saytdan olinadi: toʻlanganlari shu yerda “Toʻlangan” boʻladi, “Toʻlov kutilmoqda”dagi yangilari toʻlanmagan boʻlib qoʻshiladi. Saytda toʻlanganlarning puli kassaga tovar berilganda (karta boʻlib) tushadi."
         footer={<>
           <Button onClick={() => setOpen(false)}>Yopish</Button>
           {d.configured && d.settings.enabled && <Button variant="primary" loading={running} icon={<RefreshCw className="size-4" />} onClick={() => void run()}>Hozir tekshirish</Button>}
@@ -92,7 +96,8 @@ export function LaylakSync() {
             <div className="rounded-lg border border-line p-3">
               <div className="font-medium text-ink">Oxirgi tekshiruv: {dateTime(s.at)}{s.source === 'push' ? ' (sayt oʻzi yubordi)' : ''}</div>
               {s.ok ? (
-                <div className="mt-1 text-ink-2">Roʻyxatda {s.seen} ta, toʻlangani {s.paid} ta. Yangi belgilandi: {s.marked}, yangi qoʻshildi: {s.added}{s.skipped ? `, mijoz ID siz oʻtkazib yuborildi: ${s.skipped}` : ''}.</div>
+                <div className="mt-1 text-ink-2">Roʻyxatda {s.seen} ta, toʻlangani {s.paid} ta. Yangi belgilandi: {s.marked}, yangi qoʻshildi: {s.added}{s.skipped ? `, mijoz ID siz oʻtkazib yuborildi: ${s.skipped}` : ''}.
+                  {s.owed != null && <> Toʻlov kutilmoqda: {s.owed} ta, yangi qoʻshildi: {s.owedAdded || 0}{s.unmarked ? `, “toʻlangan” belgisi olindi: ${s.unmarked}` : ''}.</>}</div>
               ) : <div className="mt-1 text-danger">{s.error}</div>}
             </div>
           ) : <p className="text-ink-2">Hali tekshirilmagan.</p>}

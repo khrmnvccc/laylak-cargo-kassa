@@ -2277,6 +2277,67 @@ test('laylak.top admin panel: logs in like the panel, reads the paid tabs\' tabl
   }
 });
 
+test('laylak.top admin panel: “Toʻlov kutilmoqda” orders are added owed (with their day), a paid mark is taken off, a deleted one stays deleted', async () => {
+  const { createServer } = await import('node:http');
+  const row = (code: string, no: string, sum: string, days: number) =>
+    `<tr><td><b>Mijoz ${no}</b></td><td>${code}</td><td>Buyurtma № ${no}</td><td>Avto</td><td>1</td><td>2 kg</td><td>${sum} soʻm</td><td>${days} kun</td></tr>`;
+  const table = (rows: string) => `<html><body><table><tbody>${rows}</tbody></table></body></html>`;
+  let paidRows = row('TTT-106601', '661001', '50 000', 1) + row('TTT-106602', '661002', '60 000', 2);
+  let owedRows = row('TTT-106603', '661003', '70 000', 3);
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(req.url === '/paid' ? table(paidRows) : req.url === '/owed' ? table(owedRows) : table(''));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/paid`;
+  process.env.LAYLAK_UNPAID_URL = `${base}/owed`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  const day = (n: number) => { const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Tashkent' })); d.setDate(d.getDate() - n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    const run = async () => {
+      await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+      const r = await owner.call('POST', '/laylak/run');
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.status.ok, true, r.body.status.error);
+      return r.body.status;
+    };
+    const find = async (no: string) => (await owner.call('GET', '/orders', undefined, { q: no })).body.items[0];
+    const first = await run();
+    assert.deepEqual([first.added, first.owed, first.owedAdded], [2, 1, 1]);
+    const owed = await find('661003');
+    assert.deepEqual([owed.client_code, owed.amount, owed.transport, owed.prepaid_at, owed.payment_id, String(owed.received_at).slice(0, 10)], ['106603', 70000, 'Avto', null, null, day(3)]);
+    assert.equal(String((await find('661002')).received_at).slice(0, 10), day(2), 'the paid tab keeps the panel day too');
+
+    // The site moves 661002 back to "Toʻlov kutilmoqda": its laylak.top mark comes off. 661003 gets paid: it is marked.
+    paidRows = row('TTT-106601', '661001', '50 000', 1) + row('TTT-106603', '661003', '70 000', 3);
+    owedRows = row('TTT-106602', '661002', '60 000', 2);
+    const second = await run();
+    assert.deepEqual([second.marked, second.owedAdded, second.unmarked], [1, 0, 1]);
+    assert.equal((await find('661002')).prepaid_at, null);
+    assert.equal((await find('661003')).prepaid_by_name, 'laylak.top');
+
+    // Paid on the site again: marked once more.
+    paidRows += row('TTT-106602', '661002', '60 000', 2);
+    owedRows = row('TTT-106604', '661004', '80 000', 0);
+    const third = await run();
+    assert.deepEqual([third.marked, third.owedAdded], [1, 1]);
+    assert.equal((await find('661002')).prepaid_by_name, 'laylak.top');
+
+    // Deleted here by hand: not brought back by the next check.
+    const gone = await find('661004');
+    assert.equal((await owner.call('DELETE', `/orders/${gone.id}`)).status, 200);
+    const fourth = await run();
+    assert.equal(fourth.owedAdded, 0);
+    assert.equal(await find('661004'), undefined);
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
+    server.close();
+  }
+});
+
 test('laylak.top admin panel page: orders are found deep in the page data, or in its plain text when there is no table', async () => {
   const { paidOrdersIn, textRows, nextData, rawOrders } = await import('../server/laylak.js');
   const flight = '0:["$","div",null,{"children":["$","$L5",null,{"initial":{"rows":[{"id":"88f44c2b","orderNumber":"174032","customer":{"fullName":"Jorayev M","code":"TTT-102361"},"pricing":{"total":"$n35400"},"shipping":"AVIA"}]}}]}]';

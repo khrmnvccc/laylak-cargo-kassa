@@ -3868,7 +3868,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -3892,7 +3892,8 @@ async function applyPaidOrders(list: PaidOrder[]) {
   if (!nos.length) return result;
   return transaction(async (db) => {
     await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['laylak:sync']);
-    const done = new Set((await db.query(`SELECT order_no FROM laylak_synced WHERE order_no = ANY($1::text[])`, [nos])).rows.map((r: any) => r.order_no));
+    // "unpaid" rows are owed orders brought from "Toʻlov kutilmoqda": they are still to be marked once paid.
+    const done = new Set((await db.query(`SELECT order_no FROM laylak_synced WHERE order_no = ANY($1::text[]) AND status <> 'unpaid'`, [nos])).rows.map((r: any) => r.order_no));
     const fresh = nos.filter((n) => !done.has(n));
     if (!fresh.length) return result;
     const found = (await db.query(
@@ -3927,7 +3928,7 @@ async function applyPaidOrders(list: PaidOrder[]) {
       if (!code || !/^[A-Z0-9-]{1,40}$/.test(code) || site.amount <= 0 || site.amount > 10_000_000_000) { result.skipped += 1; continue; }
       toAdd.push({
         clientCode: code, clientName: site.clientName, phone: site.phone, orderNo: no, transport: site.transport, note: LAYLAK_NAME,
-        places: site.places, weight: site.weight, amount: site.amount, receivedAt: todayTashkent(), prepaid: true,
+        places: site.places, weight: site.weight, amount: site.amount, receivedAt: siteDay(site), prepaid: true,
       });
       result.added += 1;
       result.items.push({ no, client: code, amount: site.amount, added: true });
@@ -3941,11 +3942,82 @@ async function applyPaidOrders(list: PaidOrder[]) {
     if (record.length) {
       await db.query(
         `INSERT INTO laylak_synced (order_no, client_code, amount, status)
-         SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[]) ON CONFLICT (order_no) DO NOTHING`,
+         SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::text[])
+         ON CONFLICT (order_no) DO UPDATE SET status = EXCLUDED.status, created_at = NOW() WHERE laylak_synced.status = 'unpaid'`,
         [record.map((r) => r[0]), record.map((r) => r[1]), record.map((r) => r[2]), record.map((r) => r[3])],
       );
     }
     if (result.marked || result.added) await audit(db, null, 'laylak_sync', 'order', null, { marked: result.marked, added: result.added, nos: result.items.map((i) => i.no).slice(0, 50) });
+    return result;
+  });
+}
+
+/** The day an order reached the warehouse: today less the panel's "N kun", or today when the site does not say. */
+function siteDay(o: PaidOrder) {
+  return o.days != null && o.days >= 0 ? addDays(todayTashkent(), -o.days) : todayTashkent();
+}
+
+/**
+ * The site's "Toʻlov kutilmoqda" orders: one the kassa does not have yet is added as owed (once: one deleted here by
+ * hand is not brought back), and one the kassa holds as paid on laylak.top only (no kassa payment, not handed over)
+ * loses that mark, as the bookmark does on that tab.
+ */
+async function applyUnpaidOrders(list: PaidOrder[]) {
+  const byNo = new Map<string, PaidOrder>();
+  for (const o of list) if (!byNo.has(o.orderNo)) byNo.set(o.orderNo, o);
+  const nos = [...byNo.keys()];
+  const result = { owed: nos.length, added: 0, unmarked: 0, skipped: 0, items: [] as Array<{ no: string; client: string; amount: number }> };
+  if (!nos.length) return result;
+  return transaction(async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['laylak:sync']);
+    const synced = new Map((await db.query(`SELECT order_no, status FROM laylak_synced WHERE order_no = ANY($1::text[])`, [nos])).rows.map((r: any) => [r.order_no, r.status]));
+    const found = (await db.query(
+      `SELECT o.id, o.client_code, ${ORDER_NO_SQL} AS no, o.prepaid_by_name, o.issued_at, (p.id IS NOT NULL AND p.voided_at IS NULL) AS paid_here
+         FROM ${ORDER_FROM} WHERE o.deleted_at IS NULL AND ${ORDER_NO_SQL} = ANY($1::text[]) FOR UPDATE OF o`, [nos],
+    )).rows;
+    const paidHere = new Set((await db.query(
+      `SELECT DISTINCT n FROM payments p, unnest(p.order_nos) AS n WHERE p.voided_at IS NULL AND p.order_nos && $1::text[]`, [nos],
+    )).rows.map((r: any) => r.n));
+    const toAdd: NewOrder[] = [];
+    const unmark: string[] = [];
+    const record: Array<[string, string, number]> = [];
+    for (const no of nos) {
+      const site = byNo.get(no)!;
+      const code = site.clientCode ? clientCodeOf(site.clientCode) : '';
+      const mine = found.filter((r: any) => r.no === no && (!code || clientCodeOf(r.client_code) === code));
+      if (mine.length) {
+        const back = mine.filter((r: any) => r.prepaid_by_name === LAYLAK_NAME && !r.paid_here && !r.issued_at).map((r: any) => r.id);
+        if (back.length && !paidHere.has(no)) { unmark.push(...back); result.unmarked += 1; }
+        if (!synced.has(no) || back.length) record.push([no, mine[0].client_code, site.amount]);
+        continue;
+      }
+      // Seen before (added, or paid and handled): not brought back.
+      if (synced.has(no) || paidHere.has(no)) continue;
+      if (!code || !/^[A-Z0-9-]{1,40}$/.test(code) || site.amount <= 0 || site.amount > 10_000_000_000) { result.skipped += 1; continue; }
+      toAdd.push({
+        clientCode: code, clientName: site.clientName, phone: site.phone, orderNo: no, transport: site.transport, note: LAYLAK_NAME,
+        places: site.places, weight: site.weight, amount: site.amount, receivedAt: siteDay(site), prepaid: false,
+      });
+      result.added += 1;
+      result.items.push({ no, client: code, amount: site.amount });
+      record.push([no, code, site.amount]);
+    }
+    if (toAdd.length) {
+      const robot = { id: null, full_name: LAYLAK_NAME } as unknown as AuthUser;
+      const branch = (await allBranches())[0]?.id || 1;
+      await insertOrders(db, robot, toAdd, branch);
+    }
+    if (unmark.length) await db.query(`UPDATE orders SET prepaid_at = NULL, prepaid_by_name = NULL, updated_at = NOW() WHERE id = ANY($1::uuid[])`, [unmark]);
+    if (record.length) {
+      // Owed again on the site: its number may be marked paid once more when it is paid.
+      await db.query(
+        `INSERT INTO laylak_synced (order_no, client_code, amount, status)
+         SELECT n, c, a, 'unpaid' FROM unnest($1::text[], $2::text[], $3::bigint[]) AS t(n, c, a)
+         ON CONFLICT (order_no) DO UPDATE SET status = 'unpaid', created_at = NOW()`,
+        [record.map((r) => r[0]), record.map((r) => r[1]), record.map((r) => r[2])],
+      );
+    }
+    if (result.added || result.unmarked) await audit(db, null, 'laylak_sync_unpaid', 'order', null, { added: result.added, unmarked: result.unmarked, nos: result.items.map((i) => i.no).slice(0, 50) });
     return result;
   });
 }
@@ -3966,7 +4038,11 @@ async function laylakDue(force = false): Promise<LaylakStatus | null> {
   try {
     const got = await fetchSiteOrders();
     const r = await applyPaidOrders(got.orders);
-    status = { at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped };
+    const u = await applyUnpaidOrders(got.unpaid);
+    status = {
+      at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked,
+    };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
     if (r.items.length) background(laylakNotify(r.items));
   } catch (error) {
@@ -4046,5 +4122,5 @@ route('GET', '/cron/daily', 'public', async (ctx) => {
   const laylak = await laylakDue().catch((error) => { console.error('laylak.top sync failed', error); return null; });
   const monthly = await deliverMonthlyReport().catch((error) => { console.error('Monthly report failed', error); return { sent: false, reason: 'error' }; });
   const trips = await deliverTripSchedule().catch((error) => { console.error('Trip schedule failed', error); return { sent: false, reason: 'error' }; });
-  return { ...(await deliverDailyReport()), monthly, trips, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added } : null };
+  return { ...(await deliverDailyReport()), monthly, trips, laylak: laylak ? { ok: laylak.ok, marked: laylak.marked, added: laylak.added, owedAdded: laylak.owedAdded ?? 0 } : null };
 });
