@@ -3889,7 +3889,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -4088,7 +4088,7 @@ async function laylakDue(force = false, quiet = false): Promise<LaylakStatus | n
     const filled = await fillFromSite([...got.orders, ...got.unpaid]).catch((error) => { console.error('laylak.top fill failed', error); return 0; });
     status = {
       at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
-      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages, staleTab: got.staleTab, staleRead: got.staleRead, stalePaid: got.stalePaid, tabs: got.tabs,
       ...(!got.owedRead || got.owedNoSum ? { owedHint: got.owedHint?.slice(0, 300) } : {}),
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };

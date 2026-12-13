@@ -249,7 +249,9 @@ async function getData(url: string, init: RequestInit) {
   const pageLinks = [...text.matchAll(/[?&](?:amp;)?(page|p|pg)=(\d{1,3})\b/g)];
   const pageParam = pageLinks[0]?.[1] || 'page';
   const lastPage = pageLinks.reduce((n, m) => Math.max(n, Number(m[2])), 0);
-  return { next: null, pageParam, lastPage, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
+  // The panel's tabs ("?tab=review"), to find "Turib qolgan" whatever the panel calls it.
+  const tabs = [...new Set([...text.matchAll(/[?&](?:amp;)?tab=([a-z0-9_-]{2,30})/gi)].map((m) => m[1]))];
+  return { next: null, pageParam, lastPage, tabs, data, rows, size: text.length, marks: (text.match(/Buyurtma\s*(?:&#8470;|№)/g) || []).length, title, loginPage, apis };
 }
 
 /** Logs in like the admin panel does (POST /api/auth/login {login, password, remember}); the session comes back as cookies. */
@@ -296,6 +298,26 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
     const code = text.match(/\b([A-Z]{1,6}-\d{3,})\b/)?.[1];
     const no = text.match(/(?:Buyurtma\s*)?№\s*(\d{6})\b/)?.[1];
     const sum = text.match(/(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{4,})\s*so['ʻ’`]?m/i)?.[1];
+    // "Turib qolgan": the client by digits only and the order number without "№" ("472589 29.11.2026, 18:46 |
+    // Ism 106442 · +998… | Avto | 15 | 1 | 24 600 soʻm"), and a paid one says "Toʻlangan" beside its number.
+    if ((!code || !no) && sum) {
+      const bare = cells[0]?.match(/^(\d{6})\b/)?.[1];
+      const idIn = (c: string) => [...c.replace(/\+?998[\d\s]{9,}/g, ' ').matchAll(/(?:^|\s)(\d{5,7})(?=\s|·|$)/g)].map((m) => m[1]).find((d) => d !== bare);
+      const whoAt = cells.findIndex((c, i) => i > 0 && Boolean(idIn(c)));
+      const who = whoAt > 0 ? cells[whoAt] : '';
+      const digits = idIn(who);
+      if (!bare || !digits) continue;
+      const plain = cells.slice(whoAt + 1).filter((c) => /^\d{1,4}$/.test(c));
+      out.push({
+        orderNo: bare, clientCode: `TTT-${digits}`, amount: Number(sum.replace(/\D/g, '')),
+        clientName: who.split(new RegExp(`\\s*${digits}`))[0].replace(/^[.\s·]+|[.\s·]+$/g, '').slice(0, 80),
+        transport: /avia/i.test(text) ? 'Avia' : /avto/i.test(text) ? 'Avto' : '',
+        ...(plain[0] != null ? { days: Number(plain[0]) } : {}),
+        ...(plain[1] != null && Number(plain[1]) >= 1 ? { places: Number(plain[1]) } : {}),
+        ...(/to['ʻ’`]?langan/i.test(cells[0]) ? { paid: true } : {}),
+      });
+      continue;
+    }
     if (!code || !no || !sum) continue;
     const weight = text.match(/(\d+(?:[.,]\d+)?)\s*kg\b/i)?.[1];
     const days = text.match(/(?:^|\|)\s*(\d{1,4})\s*kun\b/i)?.[1];
@@ -315,7 +337,7 @@ export function tableRows(html: string): Array<Record<string, unknown>> {
  * addresses (comma or space between). With LAYLAK_PAID_TABS=1 every order on those pages counts as paid:
  * the panel's Tekshiruvda / Omborda / Yetkazilmoqda tabs hold only orders whose payment has come.
  */
-export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string; pages?: number }> {
+export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: PaidOrder[]; seen: number; read: number; hint?: string; owedRead: number; owedNoSum: number; owedHint?: string; pages?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string }> {
   const urls = panelOnly() ? PANEL_PAID_TABS : String(process.env.LAYLAK_ORDERS_URL || '').split(/[\s,]+/).filter(Boolean);
   // LAYLAK_UNPAID_URL: the panel's "Toʻlov kutilmoqda" list (with only login and password set, its own address).
   const unpaidUrls = panelOnly() ? [process.env.LAYLAK_UNPAID_URL || PANEL_UNPAID_TAB] : String(process.env.LAYLAK_UNPAID_URL || '').split(/[\s,]+/).filter(Boolean);
@@ -328,29 +350,55 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
   const cookie = [process.env.LAYLAK_COOKIE, session?.cookie].filter(Boolean).join('; ');
   if (cookie) headers.cookie = cookie;
   const all = { orders: [] as PaidOrder[], unpaid: [] as PaidOrder[], seen: 0, read: 0, hint: undefined as string | undefined, owedRead: 0, owedNoSum: 0, owedHint: undefined as string | undefined };
-  const lists = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
+  type List = { url: string; unpaidTab: boolean; staleTab?: boolean };
+  const lists: List[] = [...urls.map((url) => ({ url, unpaidTab: false })), ...unpaidUrls.map((url) => ({ url, unpaidTab: true }))];
+  // "Turib qolgan" (15 days and more, paid or not): LAYLAK_STALE_URL, or the panel's own tab of that kind.
+  const staleEnv = String(process.env.LAYLAK_STALE_URL || '').trim();
+  if (staleEnv) lists.push({ url: staleEnv, unpaidTab: false, staleTab: true });
+  let staleTab: string | undefined = staleEnv ? 'LAYLAK_STALE_URL' : undefined;
+  let staleRead = 0, stalePaid = 0;
+  const tabsSeen = new Set<string>();
   // Every page of every tab, but within the server's time: at most 60 pages and about 4 minutes in all.
   const started = Date.now();
   let pagesRead = 0;
-  for (const { url, unpaidTab } of lists) {
+  for (let li = 0; li < lists.length; li += 1) {
+    const { url, unpaidTab, staleTab: mixed } = lists[li];
     let next: string | null = url;
     const seenHere = new Set<string>();
     for (let page = 0; next && page < 30 && pagesRead < 60 && Date.now() - started < 240_000; page += 1) {
       pagesRead += 1;
       const body: any = await getData(next, { headers });
-      const paidHere = assumePaid && !unpaidTab;
-      let got = paidOrdersIn(body.rows ? { data: body.data } : body, paidHere, unpaidTab);
+      for (const t of body?.tabs || []) tabsSeen.add(t);
+      if (!staleTab && (panelOnly() || unpaidTab)) {
+        const t = (body?.tabs || []).find((x: string) => /stale|stuck|overdue|turib|qolgan|long|old|aging|delay|late|idle|expired/i.test(x));
+        if (t) {
+          staleTab = t;
+          const u = new URL(url);
+          u.searchParams.set('tab', t);
+          lists.push({ url: u.toString(), unpaidTab: false, staleTab: true });
+        }
+      }
+      const paidHere = assumePaid && !unpaidTab && !mixed;
+      // On "Turib qolgan" an order is paid only when it says so; the rest are owed.
+      const owedHere = unpaidTab || Boolean(mixed);
+      let got = paidOrdersIn(body.rows ? { data: body.data } : body, paidHere, owedHere);
       // The page's data did not hold readable orders (or no sums): take its table instead.
       if ((!got.read || (unpaidTab && !got.unpaid.some((o) => o.amount > 0))) && body.rows?.length) {
-        const fromRows = paidOrdersIn({ rows: body.rows }, paidHere, unpaidTab);
+        const fromRows = paidOrdersIn({ rows: body.rows }, paidHere, owedHere);
         if (fromRows.read) got = fromRows;
       }
       // A page's table knows the sum and "N kun"; its data may not: they are taken from the table when the data has none.
       if (body.rows?.length) {
         const rowOf = new Map(body.rows.map((r: any) => [String(r.orderNo), r]));
+        // On "Turib qolgan" the table's "Toʻlangan" says which ones are paid.
+        if (mixed) {
+          const paidNow = got.unpaid.filter((o) => (rowOf.get(o.orderNo) as any)?.paid === true);
+          got = { ...got, orders: [...got.orders, ...paidNow], unpaid: got.unpaid.filter((o) => !paidNow.includes(o)) };
+        }
         for (const o of [...got.orders, ...got.unpaid]) {
           const r: any = rowOf.get(o.orderNo);
           if (!r) continue;
+          if (o.places == null && Number(r.places) >= 1) o.places = Number(r.places);
           if (o.days == null && r.days != null) o.days = Number(r.days);
           if (!(o.amount > 0) && Number(r.amount) > 0) o.amount = Math.round(Number(r.amount));
           if (!o.clientCode && r.clientCode) o.clientCode = String(r.clientCode).toUpperCase();
@@ -359,7 +407,14 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
           if (!o.clientName && typeof r.clientName === 'string' && r.clientName && !/^laylak/i.test(r.clientName)) o.clientName = r.clientName.slice(0, 80);
         }
       }
-      if (unpaidTab) {
+      if (mixed) {
+        staleRead += got.orders.length + got.unpaid.length;
+        stalePaid += got.orders.length;
+        all.seen += got.seen; all.read += got.read;
+        all.orders.push(...got.orders);
+        all.unpaid.push(...got.unpaid.filter((o) => o.amount > 0));
+      }
+      else if (unpaidTab) {
         const priced = got.unpaid.filter((o) => o.amount > 0);
         all.unpaid.push(...priced);
         all.owedRead += got.unpaid.length;
@@ -388,5 +443,5 @@ export async function fetchSiteOrders(): Promise<{ orders: PaidOrder[]; unpaid: 
   // An order on a paid list is paid, even if an owed list still shows it.
   const paidNos = new Set(all.orders.map((o) => o.orderNo));
   all.unpaid = all.unpaid.filter((o) => !paidNos.has(o.orderNo) && o.amount > 0);
-  return { ...all, pages: pagesRead };
+  return { ...all, pages: pagesRead, staleTab, staleRead, stalePaid, tabs: [...tabsSeen].join(', ').slice(0, 200) };
 }

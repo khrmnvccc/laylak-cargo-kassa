@@ -2410,6 +2410,39 @@ test('laylak.top: "saytdan qayta yuklash" takes off the kassa orders and brings 
   }
 });
 
+test('laylak.top: the panel “Turib qolgan” tab is found and read, paid ones by their “Toʻlangan”', async () => {
+  const { createServer } = await import('node:http');
+  const stale = (no: string, code: string, sum: string, days: number, paid: boolean) =>
+    `<tr><td>${no}${paid ? ' <span>Toʻlangan</span>' : ''}<div>29.11.2026, 18:46</div></td><td><b>Ism ${no}</b><div>${code} · +998935991226 Bot</div></td><td>Avto</td><td>${days}</td><td>1</td><td>${sum} soʻm</td><td>Hali</td></tr>`;
+  const table = (rows: string, links = '') => `<html><body>${links}<table><tbody>${rows}</tbody></table></body></html>`;
+  const tabs = '<a href="/owed?tab=review">Tekshiruvda</a><a href="/owed?tab=stuck">Turib qolgan</a>';
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(req.url === '/owed' ? table('', tabs) : req.url === '/owed?tab=stuck'
+      ? table(stale('681001', '106811', '24 600', 15, false) + stale('681002', '106812', '16 400', 16, true), tabs) : table(''));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/paid`;
+  process.env.LAYLAK_UNPAID_URL = `${base}/owed`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const r = await owner.call('POST', '/laylak/run');
+    assert.equal(r.body.status.ok, true, r.body.status.error);
+    assert.deepEqual([r.body.status.staleTab, r.body.status.staleRead, r.body.status.stalePaid], ['stuck', 2, 1]);
+    const find = async (no: string) => (await owner.call('GET', '/orders', undefined, { q: no })).body.items[0];
+    const owed = await find('681001');
+    assert.deepEqual([owed.client_code, owed.amount, owed.client_name, owed.prepaid_at], ['106811', 24600, 'Ism 681001', null]);
+    assert.equal((await find('681002')).prepaid_by_name, 'laylak.top');
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
+    server.close();
+  }
+});
+
 test('Buyurtmalar: orders in the warehouse 15 days or more move to "Turib qolgan"', async () => {
   const owner = new Client();
   await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
