@@ -2356,6 +2356,60 @@ test('laylak.top admin panel: “Toʻlov kutilmoqda” orders are added owed (wi
   }
 });
 
+test('laylak.top: "saytdan qayta yuklash" takes off the kassa orders and brings every page of the site back', async () => {
+  const { createServer } = await import('node:http');
+  const row = (code: string, no: string, sum: string, days: number) =>
+    `<tr><td><b>Mijoz ${no}</b></td><td>${code}</td><td>Buyurtma № ${no}</td><td>Avia</td><td>1</td><td>3 kg</td><td>${sum} soʻm</td><td>${days} kun</td></tr>`;
+  const table = (rows: string, links = '') => `<html><body><table><tbody>${rows}</tbody></table>${links}</body></html>`;
+  const pages: Record<string, string> = {
+    '/paid': table(row('TTT-106701', '671001', '50 000', 1), '<a href="/paid?page=1">1</a><a href="/paid?page=2">2</a>'),
+    '/paid?page=2': table(row('TTT-106702', '671002', '60 000', 2)),
+    // A list that ignores the page number: the same page again ends it.
+    '/owed': table(row('TTT-106703', '671003', '70 000', 4)),
+    '/owed?page=2': table(row('TTT-106703', '671003', '70 000', 4)),
+  };
+  const asked: string[] = [];
+  const server = createServer((req, res) => {
+    asked.push(req.url || '');
+    res.setHeader('content-type', 'text/html');
+    res.end(pages[req.url || ''] ?? table(''));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/paid`;
+  process.env.LAYLAK_UNPAID_URL = `${base}/owed`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    const find = async (no: string) => (await owner.call('GET', '/orders', undefined, { q: no })).body.items[0];
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const first = await owner.call('POST', '/laylak/run');
+    assert.equal(first.body.status.ok, true, first.body.status.error);
+    assert.ok(await find('671002'), 'the second page is read');
+    assert.ok(!asked.includes('/owed?page=3'), 'a list that gives the same page again is not read on');
+    // Deleted by hand: a check does not bring it back, the reload does.
+    const gone = await find('671003');
+    assert.equal((await owner.call('DELETE', `/orders/${gone.id}`)).status, 200);
+
+    assert.equal((await new Client().call('POST', '/laylak/reload', { confirm: 'OCHIRISH' })).status, 401, 'signed in only');
+    assert.equal((await owner.call('POST', '/laylak/reload', { confirm: 'ha' })).status, 400, 'needs the word');
+    const r = await owner.call('POST', '/laylak/reload', { confirm: 'ochirish' });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.status.ok, true, r.body.status.error);
+    assert.ok(r.body.deleted >= 2, 'the kassa orders were taken off');
+    assert.equal(r.body.status.reloaded, r.body.deleted);
+    assert.deepEqual([r.body.status.added, r.body.status.owedAdded], [2, 1]);
+    const back = await find('671003');
+    assert.deepEqual([back.client_code, back.amount, back.transport, Number(back.weight), back.prepaid_at], ['106703', 70000, 'Avia', 3, null]);
+    assert.equal((await find('671001')).prepaid_by_name, 'laylak.top');
+    assert.equal(await find('661009'), undefined, 'an order the site no longer lists is gone');
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
+    server.close();
+  }
+});
+
 test('laylak.top admin panel page: orders are found deep in the page data, or in its plain text when there is no table', async () => {
   const { paidOrdersIn, textRows, nextData, rawOrders } = await import('../server/laylak.js');
   const flight = '0:["$","div",null,{"children":["$","$L5",null,{"initial":{"rows":[{"id":"88f44c2b","orderNumber":"174032","customer":{"fullName":"Jorayev M","code":"TTT-102361"},"pricing":{"total":"$n35400"},"shipping":"AVIA"}]}}]}]';

@@ -3878,7 +3878,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -4058,7 +4058,7 @@ async function fillFromSite(list: PaidOrder[]) {
 }
 
 /** Asks laylak.top for its orders and marks the paid ones. At most once in 10 minutes unless forced. */
-async function laylakDue(force = false): Promise<LaylakStatus | null> {
+async function laylakDue(force = false, quiet = false): Promise<LaylakStatus | null> {
   if (!siteConfigured() || !(await laylakSettings()).enabled) return null;
   // Claimed in the database first, so two servers (or the cron and a request) never run it together.
   const claimed = await query(
@@ -4077,12 +4077,12 @@ async function laylakDue(force = false): Promise<LaylakStatus | null> {
     const filled = await fillFromSite([...got.orders, ...got.unpaid]).catch((error) => { console.error('laylak.top fill failed', error); return 0; });
     status = {
       at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
-      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages,
       ...(!got.owedRead || got.owedNoSum ? { owedHint: got.owedHint?.slice(0, 300) } : {}),
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
-    if (r.items.length) background(laylakNotify(r.items, 'sitePaid'));
-    if (u.items.length) background(laylakNotify(u.items.map((i) => ({ ...i, added: true })), 'siteOwed'));
+    if (r.items.length && !quiet) background(laylakNotify(r.items, 'sitePaid'));
+    if (u.items.length && !quiet) background(laylakNotify(u.items.map((i) => ({ ...i, added: true })), 'siteOwed'));
   } catch (error) {
     status = { at: new Date().toISOString(), ok: false, source: 'site', error: String((error as Error).message || error).slice(0, 300), seen: 0, paid: 0, marked: 0, added: 0, skipped: 0 };
   }
@@ -4132,6 +4132,31 @@ route('POST', '/laylak/run', 'orders.manage', async () => {
   const status = await laylakDue(true);
   if (!status) throw new HttpError(429, 'Hozirgina tekshirildi, biroz kuting');
   return { status };
+});
+
+// Owner only: every order not paid in the kassa and not handed over is taken off, the site's "already done" list is
+// forgotten, and all the site's orders (every page of every tab) are brought in again, paid and owed, with their dates.
+route('POST', '/laylak/reload', 'owner', async (ctx) => {
+  if (!siteConfigured()) throw new HttpError(400, 'laylak.top ulanmagan');
+  if (!(await laylakSettings()).enabled) throw new HttpError(400, 'Avtomatik tekshirish oʻchirilgan');
+  if (String(ctx.body?.confirm || '').trim().toUpperCase() !== 'OCHIRISH') throw new HttpError(400, 'Tasdiqlash uchun OCHIRISH deb yozing');
+  const where = `o.deleted_at IS NULL AND o.issued_at IS NULL AND ${inBranch('o.branch_id', 1)}
+    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)`;
+  const rows = await transaction(async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['laylak:sync']);
+    const rows = (await db.query(`UPDATE orders o SET deleted_at = NOW(), updated_at = NOW() WHERE ${where} RETURNING o.scan_code, o.client_code, o.amount`, [ctx.view])).rows as { scan_code: string; client_code: string; amount: string }[];
+    await db.query('DELETE FROM laylak_synced');
+    // The next run is not held back by the 10-minute claim.
+    await db.query(`UPDATE app_meta SET updated_at = NOW() - INTERVAL '1 hour' WHERE key = 'laylak_claim'`);
+    await audit(db, ctx.user, 'laylak_reload', 'order', null, { count: rows.length, amount: rows.reduce((n, o) => n + Number(o.amount), 0) });
+    return rows;
+  });
+  if (rows.length) background(orderDeleteText(rows, ctx.user!.full_name).then((text) => notify(text, 'orderDelete')));
+  const status = await laylakDue(true, true);
+  if (!status) throw new HttpError(429, 'Hozir tekshirilayapti, biroz kutib qayta bosing');
+  status.reloaded = rows.length;
+  await saveLaylakStatus(status);
+  return { deleted: rows.length, status };
 });
 
 // laylak.top (or its developer's script) may send paid orders itself: POST /api/laylak/push with the key.
