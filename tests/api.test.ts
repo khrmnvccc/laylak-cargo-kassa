@@ -2756,3 +2756,51 @@ test('Reyslar jadvali: the owner keeps the trips list; it reads like the pinned 
   assert.equal((await w.call('GET', '/trips/schedule')).status, 401);
   await owner.call('PUT', '/trips/schedule', { rows: [] });
 });
+
+test('laylak.top: the kassa warehouse follows the site — its days, its “Turib qolgan”, and what it no longer shows leaves', async () => {
+  const { createServer } = await import('node:http');
+  const row = (code: string, no: string, sum: string, days: number) =>
+    `<tr><td><b>Mijoz ${no}</b></td><td>${code}</td><td>Buyurtma № ${no}</td><td>Avto</td><td>1</td><td>2 kg</td><td>${sum} soʻm</td><td>${days} kun</td></tr>`;
+  const table = (rows: string) => `<html><body><table><tbody>${rows}</tbody></table></body></html>`;
+  let owed = row('TTT-106911', '691002', '30 000', 3) + row('TTT-106912', '691003', '40 000', 5);
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'text/html');
+    const path = (req.url || '').split('?')[0];
+    res.end(path === '/paid' ? table(row('TTT-106910', '691001', '20 000', 2))
+      : path === '/owed' ? table(owed)
+        : path === '/stale' ? table(row('TTT-106913', '691004', '50 000', 14)) : table(''));
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  process.env.LAYLAK_ORDERS_URL = `${base}/paid`;
+  process.env.LAYLAK_UNPAID_URL = `${base}/owed`;
+  process.env.LAYLAK_STALE_URL = `${base}/stale`;
+  process.env.LAYLAK_PAID_TABS = '1';
+  try {
+    const owner = new Client();
+    await owner.call('POST', '/auth/login', { username: 'admin', password: 'password123' });
+    const r = await owner.call('POST', '/laylak/reload', { confirm: 'OCHIRISH' });
+    assert.equal(r.body.status.ok, true, r.body.status.error);
+    const nos = async (age: string) => (await owner.call('GET', '/orders', undefined, { age, limit: '500' })).body.items.map((o: any) => o.order_no);
+    // 14 days on the site's "Turib qolgan": it is in the kassa's too, though the kassa's own count starts at 15.
+    assert.ok((await nos('stale')).includes('691004'));
+    assert.ok(!(await nos('fresh')).includes('691004'));
+    assert.ok((await nos('fresh')).includes('691002'));
+
+    // A wrong day here takes the site's; an order the site no longer shows leaves the kassa.
+    await query(`UPDATE orders SET received_at = '2020-01-01' WHERE order_no = '691002'`);
+    owed = row('TTT-106911', '691002', '30 000', 3);
+    await query(`UPDATE app_meta SET updated_at = NOW() - interval '1 hour' WHERE key = 'laylak_claim'`);
+    const again = await owner.call('POST', '/laylak/run');
+    assert.equal(again.body.status.ok, true, again.body.status.error);
+    assert.equal(again.body.status.removed, 1);
+    assert.ok(again.body.status.redated >= 1);
+    const find = async (no: string) => (await owner.call('GET', '/orders', undefined, { q: no })).body.items[0];
+    assert.equal(await find('691003'), undefined);
+    assert.equal(String((await find('691002')).received_at).slice(0, 10) === '2020-01-01', false, 'the site’s day is taken');
+    assert.ok((await nos('fresh')).includes('691002'));
+  } finally {
+    for (const k of ['LAYLAK_ORDERS_URL', 'LAYLAK_UNPAID_URL', 'LAYLAK_STALE_URL', 'LAYLAK_PAID_TABS']) delete process.env[k];
+    server.close();
+  }
+});
