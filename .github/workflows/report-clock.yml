@@ -5,7 +5,7 @@
 # GitHub starts scheduled workflows only when it has room: on this repository the "*/5" schedule really ran
 # 1–3 times a day. So one run now stays awake for about 5h50m and calls the site every 5 minutes itself, then
 # starts the next run (workflow_dispatch). The schedule stays only as a fallback that restarts the chain if it
-# ever breaks; the concurrency group keeps a single loop running at a time.
+# ever breaks; the concurrency group keeps a single loop running at a time. Cancelling a run stops the chain.
 # The endpoint sends each report at most once and only after its time, so extra calls are harmless.
 name: Report clock
 
@@ -41,7 +41,7 @@ jobs:
             if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
           done
       - name: Start the next run
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/report-clock.yml/dispatches" -f ref="${{ github.ref_name }}"
