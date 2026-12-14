@@ -544,7 +544,9 @@ const ORDER_NO_SQL = `NULLIF(upper(regexp_replace(COALESCE(o.order_no, ''), '[\\
 const ORDER_KEY_SQL = `(regexp_replace(upper(o.client_code), '^[A-Z]{1,6}-?([0-9]{3,})$', '\\1') || '|' || ${ORDER_NO_SQL})`;
 // "Turib qolgan": in the warehouse this many days or more (as on the admin panel), kept apart from the fresh ones.
 const STALE_DAYS = 15;
-const STALE_SQL = `(o.received_at <= (NOW() AT TIME ZONE 'Asia/Tashkent')::date - ${STALE_DAYS})`;
+// …or on the site's own "Turib qolgan" list, as last read (app_meta laylak_stale_nos), so both show the same orders.
+const STALE_SQL = `(o.received_at <= (NOW() AT TIME ZONE 'Asia/Tashkent')::date - ${STALE_DAYS}
+  OR COALESCE(${ORDER_NO_SQL} IN (SELECT jsonb_array_elements_text(m.value->'nos') FROM app_meta m WHERE m.key = 'laylak_stale_nos'), false))`;
 // The printed code: "77" and eight digits, so it never looks like a client ID.
 const SCAN_RE = /^77\d{8}$/;
 
@@ -3889,7 +3891,7 @@ route('PUT', '/telegram/report-time', 'owner', async (ctx) => {
 // Each site order number is handled once (laylak_synced), so a mark taken off by hand is not put back.
 
 const LAYLAK_NAME = 'laylak.top';
-interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string; tried?: number }
+interface LaylakStatus { at: string; ok: boolean; error?: string; source: 'site' | 'push'; seen: number; paid: number; marked: number; added: number; skipped: number; owed?: number; owedAdded?: number; unmarked?: number; owedRead?: number; owedNoSum?: number; owedHint?: string; filled?: number; pages?: number; reloaded?: number; staleTab?: string; staleRead?: number; stalePaid?: number; tabs?: string; tried?: number; redated?: number; removed?: number; removeHeld?: number }
 
 async function laylakSettings(): Promise<{ enabled: boolean }> {
   const rows = await query(`SELECT value FROM app_meta WHERE key = 'laylak'`);
@@ -4068,6 +4070,53 @@ async function fillFromSite(list: PaidOrder[]) {
   return r.length;
 }
 
+/**
+ * Makes the kassa's warehouse the site's: each order takes the site's day ("N kun"), the site's "Turib qolgan" list
+ * is kept for the kassa's own tab, and, when the whole site was read, an order the site no longer shows (handed over,
+ * sent, or deleted there) leaves the kassa too, unless it was paid or handed over here. If that would take off more
+ * than half the warehouse at once, nothing is taken off (a page the site did not give in full must not empty it).
+ */
+async function mirrorSite(got: { orders: PaidOrder[]; unpaid: PaidOrder[]; complete?: boolean; staleNos?: string[]; staleUrl?: string }) {
+  const out = { redated: 0, removed: 0, removeHeld: 0 };
+  const site = [...got.orders, ...got.unpaid];
+  const dated = site.filter((o) => o.days != null && o.days >= 0);
+  if (dated.length) {
+    const r = await query(
+      `UPDATE orders o SET received_at = t.day::date, updated_at = NOW()
+         FROM unnest($1::text[], $2::text[]) AS t(no, day)
+        WHERE o.deleted_at IS NULL AND o.issued_at IS NULL AND ${ORDER_NO_SQL} = t.no AND o.received_at IS DISTINCT FROM t.day::date
+       RETURNING o.id`,
+      [dated.map((o) => o.orderNo), dated.map((o) => siteDay(o))],
+    );
+    out.redated = r.length;
+  }
+  if (got.staleUrl && got.staleNos) {
+    await query(
+      `INSERT INTO app_meta (key, value) VALUES ('laylak_stale_nos', $1::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [JSON.stringify({ nos: [...new Set(got.staleNos)] })],
+    );
+  }
+  if (!got.complete || !site.length) return out;
+  return transaction(async (db) => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['laylak:sync']);
+    const where = `o.deleted_at IS NULL AND o.issued_at IS NULL AND ${ORDER_NO_SQL} IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.id = o.payment_id AND p.voided_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.voided_at IS NULL AND ${ORDER_NO_SQL} = ANY(p.order_nos))`;
+    // Only the branch the site's orders come into; other branches' orders are not the site's.
+    const branch = (await allBranches())[0]?.id || 1;
+    const stock = Number((await db.query(`SELECT COUNT(*)::int AS n FROM orders o WHERE ${where} AND o.branch_id = $1`, [branch])).rows[0].n);
+    const gone = (await db.query(`SELECT o.id, ${ORDER_NO_SQL} AS no FROM orders o WHERE ${where} AND o.branch_id = $2 AND NOT (${ORDER_NO_SQL} = ANY($1::text[]))`, [site.map((o) => o.orderNo), branch])).rows as { id: string; no: string }[];
+    if (!gone.length) return out;
+    if (gone.length * 2 > stock) { out.removeHeld = gone.length; return out; }
+    await db.query(`UPDATE orders SET deleted_at = NOW(), updated_at = NOW() WHERE id = ANY($1::uuid[])`, [gone.map((g) => g.id)]);
+    // Gone from the site, not deleted by hand: brought back if the site shows it again.
+    await db.query(`DELETE FROM laylak_synced WHERE order_no = ANY($1::text[])`, [gone.map((g) => g.no)]);
+    await audit(db, null, 'laylak_sync_gone', 'order', null, { count: gone.length, nos: gone.map((g) => g.no).slice(0, 50) });
+    out.removed = gone.length;
+    return out;
+  });
+}
+
 /** Asks laylak.top for its orders and marks the paid ones. At most once in 10 minutes unless forced. */
 async function laylakDue(force = false, quiet = false): Promise<LaylakStatus | null> {
   if (!siteConfigured() || !(await laylakSettings()).enabled) return null;
@@ -4095,9 +4144,10 @@ async function laylakDue(force = false, quiet = false): Promise<LaylakStatus | n
     const r = await applyPaidOrders(got.orders);
     const u = await applyUnpaidOrders(got.unpaid);
     const filled = await fillFromSite([...got.orders, ...got.unpaid]).catch((error) => { console.error('laylak.top fill failed', error); return 0; });
+    const mirror = await mirrorSite(got).catch((error) => { console.error('laylak.top mirror failed', error); return { redated: 0, removed: 0, removeHeld: 0 }; });
     status = {
       at: new Date().toISOString(), ok: true, source: 'site', seen: got.seen, paid: r.paid, marked: r.marked, added: r.added, skipped: r.skipped + u.skipped,
-      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages, staleTab: got.staleTab, staleRead: got.staleRead, stalePaid: got.stalePaid, tabs: got.tabs, tried: got.tried,
+      owed: u.owed, owedAdded: u.added, unmarked: u.unmarked, owedRead: got.owedRead, owedNoSum: got.owedNoSum, filled, pages: got.pages, staleTab: got.staleTab, staleRead: got.staleRead, stalePaid: got.stalePaid, tabs: got.tabs, tried: got.tried, ...mirror,
       ...(!got.owedRead || got.owedNoSum ? { owedHint: got.owedHint?.slice(0, 300) } : {}),
     };
     if ((got.seen || got.hint) && !got.read) status = { ...status, ok: false, error: `Roʻyxat keldi, lekin buyurtma raqami yoki summasi oʻqilmadi${got.hint ? ` (${got.hint})` : ''}` };
